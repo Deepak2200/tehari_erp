@@ -48,11 +48,29 @@ python manage.py test
 
 | Variable | Purpose |
 |---|---|
-| `DJANGO_SECRET_KEY` | Required in production |
-| `DJANGO_DEBUG` | `0` in production |
-| `DJANGO_ALLOWED_HOSTS` | Comma separated |
-| `DB_ENGINE=postgres`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` | PostgreSQL (also install `psycopg`); SQLite is the default for development |
+| `DJANGO_SECRET_KEY` | **Required whenever debug is off** (always on Vercel). Any long random string |
+| `DJANGO_DEBUG` | `1` for local development (the default off Vercel); `0` on Vercel (the default there) |
+| `DJANGO_ALLOWED_HOSTS` | Comma separated; `.vercel.app` is added automatically on Vercel |
+| `DJANGO_CSRF_TRUSTED_ORIGINS` | Comma separated extra origins, for a custom domain (e.g. `https://erp.example.com`) |
+| `DATABASE_URL` | PostgreSQL connection string (Neon, Vercel Postgres, any host). **Required on Vercel**; SQLite is only the local default |
+| `DB_SSLMODE` | Defaults to `require`; use `disable` for a local Postgres without SSL |
+| `DB_ENGINE=postgres`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` | Alternative to `DATABASE_URL` |
 | `TALLY_AGENT_TOKEN` | Shared secret for the Tally agent; the API is disabled when empty |
+
+## Deploying on Vercel
+
+Vercel's filesystem is read-only and not persistent, so the app needs an external PostgreSQL database.
+
+1. Create a PostgreSQL database (for example Neon, or Vercel's Postgres integration) and copy its connection string.
+2. In Vercel, Project Settings, Environment Variables, add `DJANGO_SECRET_KEY` and `DATABASE_URL`. Optionally `TALLY_AGENT_TOKEN`.
+3. Create the tables **once**, from your own computer, pointing at that database:
+   ```bash
+   export DATABASE_URL="postgresql://user:password@host/dbname"      # Windows PowerShell: $env:DATABASE_URL="..."
+   python manage.py migrate
+   python manage.py seed_demo --password "choose-a-password"          # optional demo users and masters
+   python manage.py createsuperuser
+   ```
+4. Redeploy. Debug is off on Vercel by default; never set `DJANGO_DEBUG=1` on a public deployment, because the error page prints settings.
 
 ## Tally agent
 
@@ -75,4 +93,4 @@ Business rules live in `erp/services.py`; model `save()` methods add a second la
 - Single-currency, single-company, single-plant defaults; GST calculation is not implemented (invoice amount is quantity x rate).
 - Stock ledger immutability is enforced at the model layer; add database-level permissions in production.
 - Approval workflows are limited to role checks; value-band approvals are not yet built.
-- Not load tested; tested on SQLite. The reference `docs/schema.sql` was verified on PostgreSQL 16, but the Django models have not yet been run on PostgreSQL.
+- Not load tested. The 26 tests pass on both SQLite and PostgreSQL 16.

@@ -1,10 +1,30 @@
 import os
 from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-insecure-key-change-me")
-DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
-ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
+ON_VERCEL = bool(os.environ.get("VERCEL"))
+
+# Debug is ON for local development and OFF on Vercel unless explicitly enabled.
+DEBUG = os.environ.get("DJANGO_DEBUG", "0" if ON_VERCEL else "1") == "1"
+
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "")
+if not SECRET_KEY:
+    if DEBUG:
+        SECRET_KEY = "dev-only-insecure-key-change-me"
+    else:
+        raise ImproperlyConfigured("Set the DJANGO_SECRET_KEY environment variable (any long random string).")
+
+ALLOWED_HOSTS = [h.strip() for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()]
+CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()]
+if ON_VERCEL:
+    ALLOWED_HOSTS += [".vercel.app"]  # production and preview deployments
+    CSRF_TRUSTED_ORIGINS += ["https://*.vercel.app"]
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
 
 INSTALLED_APPS = [
     "django.contrib.admin", "django.contrib.auth", "django.contrib.contenttypes",
@@ -13,6 +33,7 @@ INSTALLED_APPS = [
 ]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -33,14 +54,28 @@ TEMPLATES = [{
 }]
 WSGI_APPLICATION = "config.wsgi.application"
 
-# SQLite for development; set DB_ENGINE=postgres (plus DB_NAME/USER/PASSWORD/HOST/PORT) for production.
-if os.environ.get("DB_ENGINE") == "postgres":
+def _database_from_url(url):
+    u = urlparse(url)
+    if u.scheme not in ("postgres", "postgresql"):
+        raise ImproperlyConfigured("DATABASE_URL must start with postgres:// or postgresql://")
+    return {"ENGINE": "django.db.backends.postgresql", "NAME": u.path.lstrip("/"), "USER": unquote(u.username or ""),
+            "PASSWORD": unquote(u.password or ""), "HOST": u.hostname or "", "PORT": str(u.port or 5432),
+            "CONN_MAX_AGE": 0, "OPTIONS": {"sslmode": os.environ.get("DB_SSLMODE", "require")}}
+
+
+# Production: set DATABASE_URL (Neon / Vercel Postgres / any PostgreSQL). Development: SQLite by default.
+_url = os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL") or ""
+if _url:
+    DATABASES = {"default": _database_from_url(_url.split("?")[0])}
+elif os.environ.get("DB_ENGINE") == "postgres":
     DATABASES = {"default": {
         "ENGINE": "django.db.backends.postgresql",
         "NAME": os.environ["DB_NAME"], "USER": os.environ.get("DB_USER", ""),
         "PASSWORD": os.environ.get("DB_PASSWORD", ""), "HOST": os.environ.get("DB_HOST", "localhost"),
         "PORT": os.environ.get("DB_PORT", "5432"),
     }}
+elif ON_VERCEL:
+    raise ImproperlyConfigured("Set DATABASE_URL to a PostgreSQL database. SQLite cannot persist on Vercel.")
 else:
     DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}}
 
@@ -53,6 +88,12 @@ TIME_ZONE = "Asia/Kolkata"
 USE_I18N = True
 USE_TZ = True
 STATIC_URL = "static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
+try:
+    STATIC_ROOT.mkdir(exist_ok=True)  # avoids a WhiteNoise warning; ignored on read-only filesystems
+except OSError:
+    pass
+WHITENOISE_USE_FINDERS = True  # serve admin assets without a separate collectstatic step
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 LOGIN_URL = "login"
 LOGIN_REDIRECT_URL = "dashboard"
