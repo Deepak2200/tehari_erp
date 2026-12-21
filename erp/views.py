@@ -1003,3 +1003,36 @@ def supplier_returns(request):
     rows = [[str(x.created.date()), x.lot.lot_no, str(x.lot.supplier), f"{x.qty_kg:,.0f}", x.get_mode_display(), x.note] for x in m.SupplierReturn.objects.select_related("lot__supplier").order_by("-id")[:30]]
     return page(request, "Return or dispose of rejected material", sub="Only rejected or held supplier lots. Raise a claim separately if money is to be recovered.",
                 forms=[form], submit="Record", sections=[{"title": "History", "headers": ["Date", "Lot", "Supplier", "Kg", "Mode", "Note"], "rows": rows}])
+
+
+# ---------------------------------------------------------------- demo data loader (empty systems only)
+DEMO_DAYS = 60
+DEMO_STEP = 5
+
+
+@role_required()
+def demo_data(request):
+    return render(request, "erp/demo_data.html", {"empty": not m.Grn.objects.exists(), "days": DEMO_DAYS})
+
+
+@role_required()
+def demo_data_step(request):
+    """Loads the demonstration history in small slices so each request stays within serverless time limits."""
+    from django.core.management import call_command
+    if request.method != "POST":
+        return JsonResponse({"error": "POST only"}, status=405)
+    try:
+        start = int(request.POST.get("from_back", DEMO_DAYS))
+    except ValueError:
+        return JsonResponse({"error": "bad step"}, status=400)
+    if start >= DEMO_DAYS and m.Grn.objects.exists():
+        return JsonResponse({"error": "This system already has transactions, so demo data was not loaded."}, status=409)
+    if start < DEMO_DAYS and not m.Grn.objects.exists():
+        return JsonResponse({"error": "Start again from the beginning."}, status=409)
+    if start >= DEMO_DAYS:
+        call_command("seed_demo", verbosity=0)
+    end = 0 if start == 0 else max(start - DEMO_STEP, 1)
+    call_command("seed_history", from_back=start, to_back=end, verbosity=0)
+    done = end == 0
+    return JsonResponse({"done": done, "next": None if done else end - 1 if end > 1 else 0,
+                         "percent": 100 if done else round((DEMO_DAYS - end) * 100 / DEMO_DAYS)})

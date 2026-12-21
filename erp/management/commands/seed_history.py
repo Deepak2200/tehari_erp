@@ -41,12 +41,15 @@ class Command(BaseCommand):
 
     def add_arguments(self, p):
         p.add_argument("--force", action="store_true")
+        p.add_argument("--from-back", type=int, default=DAYS, help="first day to create, counted in days before today")
+        p.add_argument("--to-back", type=int, default=0, help="last day to create (0 = today; the finishing touches run only then)")
 
     def handle(self, *a, **o):
-        if m.Grn.objects.exists() and not o["force"]:
+        first_chunk = o["from_back"] >= DAYS
+        if first_chunk and m.Grn.objects.exists() and not o["force"]:
             self.stdout.write("History already present; nothing to do.")
             return
-        rnd = random.Random(7)
+        rnd = random.Random(7 + o["from_back"])
         today = timezone.localdate()
         buyer, boss = _user("demo.purchase", "Purchase"), _user("demo.finance", "Finance")
         qc, prod = _user("demo.qc", "QC"), _user("demo.production", "Production")
@@ -92,10 +95,12 @@ class Command(BaseCommand):
 
         snapshot()
         reasons = ["Moisture above limit", "Visible mould in load", "Aflatoxin above limit", "Sand content high"]
-        rel_bad = 0
-        open_sos, invoices = [], []
+        rel_bad = m.SupplierClaim.objects.count()
+        paid = set(m.Receipt.objects.values_list("reference", flat=True))
+        invoices = [(d, d.created.astimezone().date()) for d in m.Dispatch.objects.select_related("so__customer").order_by("pk")
+                    if f"NEFT-{d.invoice_no}" not in paid]
 
-        for back in range(DAYS, -1, -1):
+        for back in range(o["from_back"], o["to_back"] - 1, -1):
             day = today - timedelta(days=back)
             wd = day.weekday()
             if wd == 6:  # Sunday: plant closed
@@ -120,7 +125,7 @@ class Command(BaseCommand):
                     readings = {"moisture": mo, "sand_silica": D(str(round(rnd.uniform(0.3, 1.6), 2))), "aflatoxin": D(str(rnd.randint(2, 15)))}
                     if bad:
                         svc.record_inspection(qc, lot, readings, rnd.choice(["reject", "reject", "reject", "hold"]), sample_id=f"S-{lot.pk}", reason=rnd.choice(reasons))
-                        if lot.qc_status == "rejected" and rel_bad < 2:
+                        if lot.qc_status == "rejected" and rel_bad < 5:
                             rel_bad += 1
                             svc.raise_claim(qc, lot, "quality", min(net, D(2000)), D(rnd.randint(4, 9) * 1000), "Moisture above agreed limit")
                     elif back > 0 or rnd.random() < 0.5:
@@ -228,6 +233,10 @@ class Command(BaseCommand):
                 if rnd.random() < 0.15:
                     m.Expense.objects.create(date=day, head="packaging", amount=D(rnd.randint(10, 25) * 1000), cost_centre="Baramati", created_by=boss)
 
+        if o["to_back"] > 0:
+            self.stdout.write(f"Seeded days back {o['from_back']} to {o['to_back']}.")
+            return
+
         # ---- maintenance history
         assets = {a.code: a for a in m.Asset.objects.all()}
         faults = [("MILL-1", "Hammer mill screen worn, output uneven", 41, 5, "Screen replaced", 6500),
@@ -276,15 +285,34 @@ class Command(BaseCommand):
                     svc.convert_quotation(sales, q)
             except ValidationError:
                 pass
-        dc = m.Dispatch.objects.order_by("pk").first()
-        if dc:
+        complaints = [("Bags damaged in transit", "restock", "Re-bagged and checked", 200),
+                      ("Customer reported lumps in feed", "dispose", "Moisture pick-up in transit; disposed", 120),
+                      ("Short quantity claimed", "replace", "Replacement bags sent with next load", 80),
+                      ("Packing torn at stitching", "restock", "Re-stitched, released again", 160)]
+        for k, dc in enumerate(m.Dispatch.objects.order_by("pk")[:len(complaints) * 3:3]):
+            reason, decision, note, qty = complaints[k]
             try:
                 ln = dc.lines.first()
-                ret = svc.register_return(sales, dc, ln.lot, D("200"), "Bags damaged in transit")
-                svc.decide_return(qc, ret, "restock", "Re-bagged and checked", location=fgw)
-                svc.issue_credit_note(boss, ret)
+                ret = svc.register_return(sales, dc, ln.lot, D(qty), reason)
+                if k < 3:
+                    svc.decide_return(qc, ret, decision, note, location=fgw)
+                if k in (0, 1):
+                    svc.issue_credit_note(boss, ret)
             except ValidationError:
                 pass
+        # one order held for credit and one open order, so Credit control and Sales show live items
+        try:
+            big = cust[0]
+            svc.create_sales_order(sales, big, fgs["FG-FB"], D("90000"), price["FG-FB"], customer_po="PO/BULK/2087")
+            svc.create_sales_order(sales, cust[3], fgs["FG-RN"], D("8000"), price["FG-RN"], customer_po="PO/NAN/5521")
+        except ValidationError:
+            pass
+        # a second stock count left waiting for approval
+        try:
+            cnt = svc.start_count(store, quar)
+            svc.submit_count(cnt, {l.pk: l.book_kg - (D("120") if i == 1 else D("0")) for i, l in enumerate(cnt.lines.all())})
+        except ValidationError:
+            pass
         m.ProductionOrder.objects.filter(batches__isnull=True, target_kg__lt=3000).delete()
         stamp(today - timedelta(days=1), 11)
         old = timezone.now() - timedelta(days=3)

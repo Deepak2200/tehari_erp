@@ -131,3 +131,6 @@ To fill the Vercel/Neon database, run it once from your own computer (it is too 
     python manage.py migrate
     python manage.py seed_demo
     python manage.py seed_history
+
+**No terminal needed:** sign in as the admin and open **Load demo data** at the bottom of the left menu (`/demo-data/`). On an empty system it loads
+the history in small steps with a progress bar (about a minute) and refuses to run if real transactions already exist.

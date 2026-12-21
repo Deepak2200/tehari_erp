@@ -974,3 +974,23 @@ class SeedHistoryTests(TestCase):
         self.assertGreaterEqual(r.content.decode().count('class="chart"'), 5)
         self.assertNotContains(r, "No data yet")
         self.assertContains(r, "Sales this month")
+
+    def test_web_loader_fills_empty_system_in_steps_and_refuses_when_data_exists(self):
+        u = User.objects.create_superuser("root", password="x-Pass-12345")
+        self.client.force_login(u)
+        n = 60
+        for _ in range(30):
+            r = self.client.post("/demo-data/step/", {"from_back": n})
+            self.assertEqual(r.status_code, 200, r.content)
+            j = r.json()
+            if j["done"]:
+                break
+            n = j["next"]
+        self.assertTrue(j["done"])
+        self.assertGreater(m.Dispatch.objects.count(), 20)
+        self.assertTrue(m.Quotation.objects.exists() and m.MaintenanceOrder.objects.exists() and m.SalesReturn.objects.exists())
+        self.assertEqual(self.client.post("/demo-data/step/", {"from_back": 60}).status_code, 409)
+        self.assertContains(self.client.get("/demo-data/"), "already contains transactions")
+        clerk = User.objects.create_user("clerk", password="x-Pass-12345")
+        self.client.force_login(clerk)
+        self.assertEqual(self.client.get("/demo-data/").status_code, 403)
