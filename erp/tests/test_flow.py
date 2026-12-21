@@ -518,3 +518,117 @@ class ReportTests(FlowBase):
         self.client.post(f"/claims/{c.pk}/", {"settle": "1"})
         c.refresh_from_db()
         self.assertEqual(c.status, "settled")
+
+
+class GstTests(FlowBase):
+    def test_gst_split_rules(self):
+        self.assertEqual(svc.gst_split(10000, 5, "27", "27"), (D("250.00"), D("250.00"), D("0.00")))
+        self.assertEqual(svc.gst_split(10000, 5, "27", "29"), (D("0.00"), D("0.00"), D("500.00")))
+        self.assertEqual(svc.gst_split(10000, 0, "", ""), (D("0.00"), D("0.00"), D("0.00")))       # no GST, no state needed
+        self.assertEqual(svc.gst_split("333.33", 5, "27", "27"), (D("8.34"), D("8.33"), D("0.00")))  # tax 16.67 (half up); the two halves always add up to it
+        with self.assertRaises(ValidationError):
+            svc.gst_split(10000, 5, "27", "")
+
+    def sale(self, state, rate=5, hsn="2309"):
+        rn = m.Item.objects.get(code="FG-RN")
+        rn.gst_rate_pct, rn.hsn = D(rate), hsn
+        rn.save()
+        self.cust.state_code = state
+        self.cust.save()
+        lot = self.released_lot()
+        b = self.make_batch(lot)
+        svc.record_inspection(self.user, b.output_lot, GOOD_RN, "release")
+        so = svc.create_sales_order(self.user, self.cust, rn, 4000, 25)
+        return so, b.output_lot
+
+    def send(self, so, fg):
+        return svc.dispatch_goods(self.user, so, [(fg, 100)], vehicle_reg="V", driver="", tare_kg=7000, gross_kg=11000, location=self.fgw)
+
+    def test_intra_state_invoice_has_cgst_sgst(self):
+        dc = self.send(*self.sale("27"))                      # 4,000 kg x 25 = 100,000 taxable
+        self.assertEqual((dc.taxable_value, dc.cgst, dc.sgst, dc.igst, dc.amount), (D("100000.00"), D("2500.00"), D("2500.00"), D("0.00"), D("105000.00")))
+        p = m.TallyOutbox.objects.get(erp_doc_id=dc.pk).payload
+        self.assertEqual((p["amount"], p["taxable"], p["cgst"], p["igst"]), ("105000.00", "100000.00", "2500.00", "0.00"))
+
+    def test_inter_state_invoice_has_igst(self):
+        dc = self.send(*self.sale("29"))
+        self.assertEqual((dc.cgst, dc.sgst, dc.igst, dc.amount), (D("0.00"), D("0.00"), D("5000.00"), D("105000.00")))
+
+    def test_missing_customer_state_or_hsn_blocks_invoice_and_rolls_back(self):
+        so, fg = self.sale("", rate=5)
+        with self.assertRaises(ValidationError):
+            self.send(so, fg)
+        self.assertEqual((m.Dispatch.objects.count(), svc.stock_on_hand(fg)), (0, D("9600")))
+        self.cust.state_code = "27"
+        self.cust.save()
+        item = fg.item
+        item.hsn = ""
+        item.save()
+        with self.assertRaises(ValidationError):
+            self.send(so, fg)
+
+    def test_outstanding_and_credit_use_invoice_total_with_gst(self):
+        dc = self.send(*self.sale("27"))
+        self.assertEqual(svc.customer_outstanding(self.cust), D("105000.00"))
+        rn = m.Item.objects.get(code="FG-RN")
+        self.cust.credit_limit = D("200000")
+        self.cust.save()
+        self.assertEqual(svc.create_sales_order(self.user, self.cust, rn, 3000, 25).status, "open")   # 105,000 + 78,750 < 200,000 (old order still open)
+        self.assertEqual(svc.create_sales_order(self.user, self.cust, rn, 3000, 25).status, "credit_hold")
+
+    def test_invoice_page(self):
+        dc = self.send(*self.sale("27"))
+        self.client.login(username="dispatch", password="Test-pass-123")
+        r = self.client.get(f"/dispatches/{dc.pk}/invoice/")
+        self.assertContains(r, dc.invoice_no)
+        self.assertContains(r, "105,000.00")
+        self.assertContains(r, "2,500.00")
+        self.assertContains(r, "2309")
+
+
+class MaintenanceTests(FlowBase):
+    def setUp(self):
+        self.asset = m.Asset.objects.get(code="MILL-1")
+        self.tech = User.objects.get(username="maintenance")
+
+    def test_breakdown_downtime_and_kpis(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        t0 = timezone.now() - timedelta(hours=5)
+        o = svc.log_breakdown(self.tech, self.asset, "Belt snapped", opened_at=t0)
+        self.assertEqual(svc.maintenance_kpis()["open_breakdowns"], 1)
+        with self.assertRaises(ValidationError):
+            svc.close_maintenance(self.tech, o, " ")                       # action required
+        with self.assertRaises(ValidationError):
+            svc.close_maintenance(self.tech, o, "Replaced belt", closed_at=t0 - timedelta(hours=1))
+        svc.close_maintenance(self.tech, o, "Replaced belt", "Ramesh", "V-belt x2", 1200, closed_at=t0 + timedelta(hours=3, minutes=30))
+        self.assertEqual(o.downtime_hours, D("3.50"))
+        k = svc.maintenance_kpis()
+        self.assertEqual((k["open_breakdowns"], k["breakdowns"], k["downtime_hours"], k["mttr_hours"]), (0, 1, D("3.50"), D("3.50")))
+        with self.assertRaises(ValidationError):
+            svc.close_maintenance(self.tech, o, "again")
+
+    def test_preventive_schedule_due_and_overdue(self):
+        from datetime import date, timedelta
+        p = m.PMSchedule.objects.create(asset=self.asset, task="Greasing", every_days=10, start_date=date.today() - timedelta(days=3))
+        self.assertIn(p, svc.maintenance_kpis()["overdue_pm"])
+        svc.complete_pm(self.tech, p)
+        p.refresh_from_db()
+        self.assertEqual(p.next_due, date.today() + timedelta(days=10))
+        self.assertNotIn(p, svc.maintenance_kpis()["overdue_pm"])
+        self.assertTrue(m.MaintenanceOrder.objects.filter(kind="preventive", asset=self.asset).exists())
+
+    def test_screens_and_roles(self):
+        self.client.login(username="maintenance", password="Test-pass-123")
+        self.assertEqual(self.client.get("/maintenance/").status_code, 200)
+        self.client.post("/maintenance/", {"asset": self.asset.pk, "description": "Motor overheating"})
+        o = m.MaintenanceOrder.objects.get()
+        self.client.post(f"/maintenance/{o.pk}/", {"action_taken": "Cleaned vents", "technician": "S", "cost": "0"})
+        o.refresh_from_db()
+        self.assertFalse(o.is_open)
+        self.assertContains(self.client.get("/maintenance/"), "Motor overheating")
+        self.client.login(username="sales", password="Test-pass-123")
+        self.assertEqual(self.client.get("/maintenance/").status_code, 403)
+        self.client.login(username="production", password="Test-pass-123")
+        self.assertEqual(self.client.get("/maintenance/").status_code, 200)         # production can log faults
+        self.assertEqual(self.client.get(f"/maintenance/{o.pk}/").status_code, 403)  # but not close them

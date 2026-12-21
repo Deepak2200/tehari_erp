@@ -20,6 +20,8 @@ TALLY = os.environ.get("TALLY_URL", "http://localhost:9000")
 COMPANY = os.environ.get("TALLY_COMPANY", "")
 SALES_LEDGER = os.environ.get("TALLY_SALES_LEDGER", "Sales")
 PURCHASE_LEDGER = os.environ.get("TALLY_PURCHASE_LEDGER", "Purchase")
+TAX_LEDGERS = {"cgst": os.environ.get("TALLY_CGST_LEDGER", "Output CGST"), "sgst": os.environ.get("TALLY_SGST_LEDGER", "Output SGST"),
+               "igst": os.environ.get("TALLY_IGST_LEDGER", "Output IGST")}
 
 
 def erp(path, body=None):
@@ -27,6 +29,14 @@ def erp(path, body=None):
                                  headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.load(r)
+
+
+def tax_entries(p):
+    out = ""
+    for key, ledger in TAX_LEDGERS.items():
+        if float(p.get(key, 0) or 0) > 0:
+            out += f"<ALLLEDGERENTRIES.LIST><LEDGERNAME>{escape(ledger)}</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>{escape(p[key])}</AMOUNT></ALLLEDGERENTRIES.LIST>\n"
+    return out
 
 
 def sales_voucher_xml(p):
@@ -38,8 +48,8 @@ def sales_voucher_xml(p):
 <DATE>{date}</DATE><VOUCHERNUMBER>{escape(p['invoice_no'])}</VOUCHERNUMBER><NARRATION>{escape(p['narration'])}</NARRATION>
 <PARTYLEDGERNAME>{escape(p['customer_ledger'])}</PARTYLEDGERNAME>
 <ALLLEDGERENTRIES.LIST><LEDGERNAME>{escape(p['customer_ledger'])}</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><AMOUNT>-{amt}</AMOUNT></ALLLEDGERENTRIES.LIST>
-<ALLLEDGERENTRIES.LIST><LEDGERNAME>{escape(SALES_LEDGER)}</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>{amt}</AMOUNT></ALLLEDGERENTRIES.LIST>
-</VOUCHER></TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>"""
+<ALLLEDGERENTRIES.LIST><LEDGERNAME>{escape(SALES_LEDGER)}</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>{escape(p.get('taxable', p['amount']))}</AMOUNT></ALLLEDGERENTRIES.LIST>
+{tax_entries(p)}</VOUCHER></TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>"""
 
 
 def purchase_voucher_xml(p):

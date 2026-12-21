@@ -3,7 +3,7 @@ from functools import wraps
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 
-ROLES = ["Security", "Stores", "Purchase", "QC", "Production", "Sales", "Dispatch", "Finance", "Management"]
+ROLES = ["Security", "Stores", "Purchase", "QC", "Production", "Sales", "Dispatch", "Maintenance", "Finance", "Management"]
 
 
 def role_required(*groups):

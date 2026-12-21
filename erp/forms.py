@@ -145,3 +145,15 @@ class BillForm(forms.Form):
 class BillDecisionForm(forms.Form):
     decision = forms.ChoiceField(choices=[("approve", "Approve as an exception"), ("reject", "Reject the bill")])
     reason = forms.CharField(widget=forms.Textarea(attrs={"rows": 2}))
+
+
+class BreakdownForm(forms.Form):
+    asset = forms.ModelChoiceField(m.Asset.objects.filter(active=True))
+    description = forms.CharField(max_length=250, label="What is wrong?")
+
+
+class CloseMaintenanceForm(forms.Form):
+    action_taken = forms.CharField(max_length=250)
+    technician = forms.CharField(max_length=80, required=False)
+    spares_note = forms.CharField(max_length=200, required=False, label="Spares used")
+    cost = forms.DecimalField(min_value=Decimal("0"), decimal_places=2, required=False, initial=0, label="Repair cost")

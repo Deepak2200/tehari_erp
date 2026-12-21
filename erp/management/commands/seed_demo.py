@@ -77,6 +77,11 @@ class Command(BaseCommand):
             cs.conversion_cost_per_kg, cs.bag_cost = D("3.50"), D("6.00")
             cs.save()
 
+        from datetime import date
+        for code, name, pm_days in [("MILL-1", "Hammer mill", 30), ("BLEND-1", "Ribbon blender", 45), ("PACK-1", "Packing and stitching line", 15)]:
+            asset = m.Asset.objects.get_or_create(code=code, defaults={"name": name})[0]
+            m.PMSchedule.objects.get_or_create(asset=asset, task="Inspection and lubrication", defaults={"every_days": pm_days, "start_date": date.today()})
+
         recipe(rn, [("RM-BIS", 40), ("RM-WAF", 25), ("RM-NDL", 20), ("RM-MIX", 15)])
         recipe(fb, [("RM-CHO", 40), ("RM-BIS", 30), ("RM-WAF", 30)])
         self.stdout.write(self.style.SUCCESS("Seed data ready."))

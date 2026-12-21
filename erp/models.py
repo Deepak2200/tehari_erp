@@ -60,6 +60,7 @@ class Item(models.Model):
     name = models.CharField(max_length=120)
     item_type = models.CharField(max_length=10, choices=TYPES)
     hsn = models.CharField(max_length=10, blank=True)
+    gst_rate_pct = models.DecimalField(max_digits=5, decimal_places=2, default=0, help_text="GST % charged on sales of this item; set as advised by the company's accountant")
     bag_kg = models.DecimalField(max_digits=8, decimal_places=3, default=Decimal("40"), help_text="Kg per bag (finished goods)")
     shelf_life_days = models.PositiveIntegerField(null=True, blank=True)
     reorder_level_kg = models.DecimalField(null=True, blank=True, **KG)
@@ -78,6 +79,7 @@ class Party(models.Model):
     gstin = models.CharField(max_length=15, blank=True)
     address = models.TextField(blank=True)
     credit_limit = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    state_code = models.CharField(max_length=2, blank=True, help_text="2-digit GST state code, e.g. 27 = Maharashtra. Needed to decide CGST+SGST vs IGST")
     approved = models.BooleanField(default=False, help_text="Suppliers must be approved before any receipt")
     tally_ledger_ref = models.CharField(max_length=150, blank=True)
     active = models.BooleanField(default=True)
@@ -397,7 +399,11 @@ class Dispatch(models.Model):
     gate_pass = models.ForeignKey(GatePass, null=True, on_delete=models.PROTECT)
     weighment = models.ForeignKey(Weighment, null=True, on_delete=models.PROTECT)
     invoice_no = models.CharField(max_length=20, blank=True)
-    amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    amount = models.DecimalField(max_digits=14, decimal_places=2, default=0, help_text="Invoice total including GST")
+    taxable_value = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    cgst = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    sgst = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    igst = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     status = models.CharField(max_length=10, default="confirmed")
     created = models.DateTimeField(auto_now_add=True)
 
@@ -474,6 +480,10 @@ class CostSetting(models.Model):
     """Single row of costing parameters used for provisional batch cost."""
     conversion_cost_per_kg = models.DecimalField(max_digits=8, decimal_places=2, default=0, help_text="Power + labour + allocated overhead per kg of output")
     bag_cost = models.DecimalField(max_digits=8, decimal_places=2, default=0, help_text="Packaging cost per finished bag")
+    company_gstin = models.CharField(max_length=15, blank=True)
+    company_state_code = models.CharField(max_length=2, default="27", help_text="Seller's GST state code (27 = Maharashtra)")
+    company_name = models.CharField(max_length=120, default="Taheri Enterprises")
+    company_address = models.CharField(max_length=250, blank=True)
 
     @classmethod
     def get(cls):
@@ -546,3 +556,56 @@ class PurchaseBill(models.Model):
 
     class Meta:
         unique_together = [("supplier", "bill_no")]  # the same supplier bill cannot be entered twice
+
+
+# ---------------------------------------------------------------- plant maintenance
+class Asset(models.Model):
+    code = models.CharField(max_length=20, unique=True)
+    name = models.CharField(max_length=100)
+    location = models.ForeignKey(Location, null=True, blank=True, on_delete=models.SET_NULL)
+    active = models.BooleanField(default=True)
+
+    def __str__(self):
+        return f"{self.code} {self.name}"
+
+
+class MaintenanceOrder(models.Model):
+    doc_no = models.CharField(max_length=20, unique=True, blank=True)
+    asset = models.ForeignKey(Asset, on_delete=models.PROTECT, related_name="orders")
+    kind = models.CharField(max_length=10, choices=[("breakdown", "Breakdown"), ("preventive", "Preventive")])
+    description = models.CharField(max_length=250)
+    opened_at = models.DateTimeField()
+    closed_at = models.DateTimeField(null=True, blank=True)
+    action_taken = models.CharField(max_length=250, blank=True)
+    technician = models.CharField(max_length=80, blank=True)
+    spares_note = models.CharField(max_length=200, blank=True)
+    cost = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+
+    def save(self, *a, **k):
+        if not self.doc_no:
+            self.doc_no = next_doc_no("MNT")
+        super().save(*a, **k)
+
+    @property
+    def is_open(self):
+        return self.closed_at is None
+
+    @property
+    def downtime_hours(self):
+        if self.kind != "breakdown" or not self.closed_at:
+            return Decimal("0")
+        return (Decimal((self.closed_at - self.opened_at).total_seconds()) / 3600).quantize(Decimal("0.01"))
+
+
+class PMSchedule(models.Model):
+    asset = models.ForeignKey(Asset, on_delete=models.CASCADE, related_name="pm_schedules")
+    task = models.CharField(max_length=150)
+    every_days = models.PositiveIntegerField()
+    last_done = models.DateField(null=True, blank=True)
+    start_date = models.DateField(help_text="First due date if never done")
+
+    @property
+    def next_due(self):
+        from datetime import timedelta
+        return self.start_date if not self.last_done else self.last_done + timedelta(days=self.every_days)

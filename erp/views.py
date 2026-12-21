@@ -62,6 +62,7 @@ def dashboard(request):
         ("Tally postings pending", m.TallyOutbox.objects.filter(status="pending").count()),
         ("Tally postings failed", m.TallyOutbox.objects.filter(status="failed").count()),
         ("Batches with yield variance", m.ProductionBatch.objects.filter(variance_flag=True).count()),
+        ("Open machine breakdowns", m.MaintenanceOrder.objects.filter(kind="breakdown", closed_at__isnull=True).count()),
     ]
     alerts = [[(l.lot_no, f"/lots/{l.pk}/"), l.item.name, str(l.supplier or ""), "Pending QC"]
               for l in m.Lot.objects.filter(qc_status="quarantine").select_related("item", "supplier")[:10]]
@@ -246,9 +247,9 @@ def dispatch_new(request):
 
 @login_required
 def dispatches(request):
-    rows = [[d.doc_no, d.invoice_no, str(d.so.customer), ", ".join(f"{l.lot.lot_no} x{l.bags}" for l in d.lines.all()), d.weighment.net_kg if d.weighment else ""]
+    rows = [[d.doc_no, (d.invoice_no, f"/dispatches/{d.pk}/invoice/"), str(d.so.customer), ", ".join(f"{l.lot.lot_no} x{l.bags}" for l in d.lines.all()), d.weighment.net_kg if d.weighment else "", f"{d.amount:,.2f}"]
             for d in m.Dispatch.objects.select_related("so__customer", "weighment").prefetch_related("lines__lot").order_by("-id")[:50]]
-    return page(request, "Dispatches", sections=[{"title": "", "headers": ["Dispatch", "Invoice", "Customer", "Lots", "Net kg"], "rows": rows}])
+    return page(request, "Dispatches", sections=[{"title": "", "headers": ["Dispatch", "Invoice", "Customer", "Lots", "Net kg", "Invoice total"], "rows": rows}])
 
 
 # ---------------------------------------------------------------- traceability
@@ -744,3 +745,81 @@ def report_view(request, slug):
     rng = f" ({d1 or 'start'} to {d2 or 'today'})" if (d1 or d2) else ""
     return page(request, title + rng, sub=desc, sections=[{"title": "", "headers": headers, "rows": rows}],
                 daterange={"from": d1.isoformat() if d1 else "", "to": d2.isoformat() if d2 else "", "csv": True})
+
+
+# ---------------------------------------------------------------- tax invoice
+@role_required("Dispatch", "Sales", "Finance")
+def invoice(request, pk):
+    dc = get_object_or_404(m.Dispatch.objects.select_related("so__customer", "weighment__gate_pass__vehicle"), pk=pk)
+    cs = m.CostSetting.get()
+    cust = dc.so.customer
+    head = [["Seller", f"{cs.company_name}. {cs.company_address}"], ["Seller GSTIN / state", f"{cs.company_gstin or 'not set'} / {cs.company_state_code}"],
+            ["Buyer", f"{cust.name}. {cust.address}"], ["Buyer GSTIN / state", f"{cust.gstin or 'not set'} / {cust.state_code or 'not set'}"],
+            ["Invoice no. / date", f"{dc.invoice_no} / {dc.created.strftime('%d %b %Y')}"], ["Delivery challan / order", f"{dc.doc_no} / {dc.so.doc_no}"],
+            ["Vehicle", dc.weighment.gate_pass.vehicle.reg_no if dc.weighment else ""]]
+    lines = []
+    for l in dc.lines.select_related("lot__item"):
+        sol = dc.so.lines.filter(item=l.lot.item).first()
+        rate = sol.rate_per_kg if sol else Decimal("0")
+        lines.append([l.lot.item.name, l.lot.item.hsn, l.lot.lot_no, l.bags, f"{l.qty_kg:,.3f}", f"{rate}", f"{l.qty_kg * rate:,.2f}", f"{l.lot.item.gst_rate_pct}%"])
+    tax = [["Taxable value", f"{dc.taxable_value:,.2f}"], ["CGST", f"{dc.cgst:,.2f}"], ["SGST", f"{dc.sgst:,.2f}"], ["IGST", f"{dc.igst:,.2f}"], ["Invoice total", f"{dc.amount:,.2f}"]]
+    return page(request, f"Tax invoice {dc.invoice_no}", sub="Use the browser's print function; menus are hidden when printing.",
+                sections=[{"title": "", "headers": ["", ""], "rows": head},
+                          {"title": "Items", "headers": ["Item", "HSN", "Lot", "Bags", "Qty kg", "Rate/kg", "Taxable", "GST"], "rows": lines},
+                          {"title": "Tax summary", "headers": ["", "Amount"], "rows": tax}])
+
+
+# ---------------------------------------------------------------- maintenance
+@role_required("Maintenance", "Production")
+def maintenance(request):
+    form = f.BreakdownForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        try:
+            o = svc.log_breakdown(request.user, form.cleaned_data["asset"], form.cleaned_data["description"])
+            messages.warning(request, f"{o.doc_no} logged for {o.asset}.")
+            return redirect("maintenance")
+        except ValidationError as e:
+            _err(request, e)
+    k = svc.maintenance_kpis()
+    kp = [["Open breakdowns", k["open_breakdowns"]], ["Breakdowns closed (30 days)", k["breakdowns"]], ["Downtime hours (30 days)", f"{k['downtime_hours']}"],
+          ["Mean time to repair (hours)", f"{k['mttr_hours']}"], ["Preventive tasks overdue", len(k["overdue_pm"])]]
+    opened = [[(o.doc_no, f"/maintenance/{o.pk}/"), str(o.asset), o.description, o.opened_at.strftime("%d %b %H:%M")]
+              for o in m.MaintenanceOrder.objects.filter(closed_at__isnull=True).select_related("asset").order_by("opened_at")]
+    today = date.today()
+    pm = [[(f"{p.asset.code} {p.task}", f"/maintenance/pm/{p.pk}/"), str(p.next_due), "OVERDUE" if p.next_due < today else ""]
+          for p in sorted(m.PMSchedule.objects.select_related("asset"), key=lambda p: p.next_due)[:20]]
+    hist = [[o.doc_no, str(o.asset), o.kind, o.description[:50], f"{o.downtime_hours}", o.technician] for o in m.MaintenanceOrder.objects.filter(closed_at__isnull=False).select_related("asset").order_by("-closed_at")[:15]]
+    return page(request, "Maintenance", sub="Log a fault when a machine stops; close it when repaired. Closed breakdowns give downtime hours.",
+                forms=[form], submit="Log breakdown",
+                sections=[{"title": "Last 30 days", "headers": ["Measure", "Value"], "rows": kp},
+                          {"title": "Open work orders", "headers": ["Order", "Asset", "Fault", "Logged"], "rows": opened},
+                          {"title": "Preventive maintenance schedule", "headers": ["Task", "Next due", ""], "rows": pm},
+                          {"title": "Recent history", "headers": ["Order", "Asset", "Type", "Description", "Downtime h", "Technician"], "rows": hist}])
+
+
+@role_required("Maintenance")
+def maintenance_close(request, pk):
+    o = get_object_or_404(m.MaintenanceOrder.objects.select_related("asset"), pk=pk)
+    form = f.CloseMaintenanceForm(request.POST or None)
+    if request.method == "POST" and form.is_valid() and o.is_open:
+        d = form.cleaned_data
+        try:
+            svc.close_maintenance(request.user, o, d["action_taken"], d["technician"], d["spares_note"], d["cost"] or 0)
+            messages.success(request, f"{o.doc_no} closed. Downtime {o.downtime_hours} h.")
+            return redirect("maintenance")
+        except ValidationError as e:
+            _err(request, e)
+    info = [["Asset", str(o.asset)], ["Type", o.kind], ["Fault", o.description], ["Logged", o.opened_at.strftime("%d %b %Y %H:%M")]]
+    return page(request, o.doc_no, forms=[form] if o.is_open else [], submit="Close work order", sections=[{"title": "", "headers": ["", ""], "rows": info}])
+
+
+@role_required("Maintenance")
+def pm_complete(request, pk):
+    p = get_object_or_404(m.PMSchedule.objects.select_related("asset"), pk=pk)
+    form = f.CloseMaintenanceForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        d = form.cleaned_data
+        svc.complete_pm(request.user, p, d["action_taken"], d["technician"])
+        messages.success(request, f"{p.task} recorded; next due {p.next_due}.")
+        return redirect("maintenance")
+    return page(request, f"Complete: {p.task}", sub=f"{p.asset}. Due {p.next_due}, every {p.every_days} days.", forms=[form], submit="Record as done")

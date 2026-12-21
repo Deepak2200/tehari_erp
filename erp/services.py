@@ -1,6 +1,6 @@
 """Business operations. All state changes go through here so rules are enforced in one place."""
-from datetime import date
-from decimal import Decimal
+from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
@@ -10,6 +10,21 @@ from django.utils import timezone
 from . import models as m
 
 D = Decimal
+
+
+def gst_split(taxable, rate_pct, seller_state, buyer_state):
+    """Returns (cgst, sgst, igst). Same state: CGST+SGST halves; different state: IGST. No GST charged at 0%."""
+    taxable, rate_pct = D(taxable), D(rate_pct)
+    zero = D("0.00")
+    if rate_pct <= 0:
+        return zero, zero, zero
+    if not seller_state or not buyer_state:
+        raise ValidationError("GST state code is missing for the company or the customer; it decides CGST/SGST vs IGST.")
+    tax = (taxable * rate_pct / 100).quantize(D("0.01"), rounding=ROUND_HALF_UP)   # invoices round half up, not banker's rounding
+    if seller_state == buyer_state:
+        half = (tax / 2).quantize(D("0.01"), rounding=ROUND_HALF_UP)
+        return half, tax - half, zero
+    return zero, zero, tax
 
 
 def stock_on_hand(lot, location=None):
@@ -156,7 +171,8 @@ def dispatch_goods(user, so, lines, *, vehicle_reg, driver, tare_kg, gross_kg, l
     w = m.Weighment(gate_pass=gp, gross_kg=D(gross_kg), tare_kg=D(tare_kg))
     w.save()
     dc = m.Dispatch.objects.create(so=so, gate_pass=gp, weighment=w)
-    total_kg, amount = D("0"), D("0")
+    total_kg, taxable, cgst, sgst, igst = D("0"), D("0"), D("0"), D("0"), D("0")
+    cs = m.CostSetting.get()
     for lot, bags in lines:
         if lot.origin != "production":
             raise ValidationError(f"{lot.lot_no} is not a finished-goods lot.")
@@ -173,20 +189,27 @@ def dispatch_goods(user, so, lines, *, vehicle_reg, driver, tare_kg, gross_kg, l
         sol.dispatched_kg += qty
         sol.save(update_fields=["dispatched_kg"])
         total_kg += qty
-        amount += qty * sol.rate_per_kg
+        line_taxable = (qty * sol.rate_per_kg).quantize(D("0.01"))
+        if lot.item.gst_rate_pct > 0 and not lot.item.hsn:
+            raise ValidationError(f"{lot.item.name} has no HSN code; it is required on a GST invoice.")
+        c, s_, i = gst_split(line_taxable, lot.item.gst_rate_pct, cs.company_state_code, so.customer.state_code)
+        taxable += line_taxable
+        cgst, sgst, igst = cgst + c, sgst + s_, igst + i
     if w.net_kg != total_kg:
         raise ValidationError(f"Weighbridge net {w.net_kg} kg differs from loaded {total_kg} kg; needs an authorised correction.")
     so.status = "closed" if all(l.dispatched_kg >= l.qty_kg for l in so.lines.all()) else "partial"
     so.save(update_fields=["status"])
     dc.invoice_no = m.next_doc_no("INV")
-    dc.amount = amount.quantize(D("0.01"))
-    dc.save(update_fields=["invoice_no", "amount"])
+    dc.taxable_value, dc.cgst, dc.sgst, dc.igst = taxable, cgst, sgst, igst
+    dc.amount = taxable + cgst + sgst + igst
+    dc.save(update_fields=["invoice_no", "amount", "taxable_value", "cgst", "sgst", "igst"])
     gp.out_time = timezone.now()
     gp.save(update_fields=["out_time"])
     m.TallyOutbox.objects.create(
         erp_doc_type="dispatch", erp_doc_id=dc.pk, voucher_type="Sales",
         payload={"invoice_no": dc.invoice_no, "date": timezone.localdate().isoformat(), "customer": so.customer.name,
-                 "customer_ledger": so.customer.tally_ledger_ref or so.customer.name, "amount": str(amount.quantize(D("0.01"))),
+                 "customer_ledger": so.customer.tally_ledger_ref or so.customer.name, "amount": str(dc.amount),
+                 "taxable": str(taxable), "cgst": str(cgst), "sgst": str(sgst), "igst": str(igst),
                  "narration": f"{dc.doc_no} / {so.doc_no}",
                  "lines": [{"item": l.lot.item.name, "qty_kg": str(l.qty_kg), "lot": l.lot.lot_no} for l in dc.lines.all()]})
     return dc
@@ -232,8 +255,8 @@ def open_order_value(customer, exclude=None):
     if exclude:
         qs = qs.exclude(pk=exclude.pk)
     for so in qs:
-        for l in so.lines.all():
-            total += max(l.qty_kg - l.dispatched_kg, D("0")) * l.rate_per_kg
+        for l in so.lines.select_related("item"):
+            total += max(l.qty_kg - l.dispatched_kg, D("0")) * l.rate_per_kg * (1 + l.item.gst_rate_pct / 100)
     return total
 
 
@@ -244,7 +267,7 @@ def create_sales_order(user, customer, item, qty_kg, rate_per_kg, customer_po=""
         raise ValidationError("Not a customer.")
     so = m.SalesOrder.objects.create(customer=customer, customer_po=customer_po)
     m.SalesOrderLine.objects.create(so=so, item=item, qty_kg=D(qty_kg), rate_per_kg=D(rate_per_kg))
-    exposure = customer_outstanding(customer) + open_order_value(customer, exclude=so) + D(qty_kg) * D(rate_per_kg)
+    exposure = customer_outstanding(customer) + open_order_value(customer, exclude=so) + D(qty_kg) * D(rate_per_kg) * (1 + item.gst_rate_pct / 100)
     if customer.credit_limit is not None and exposure > customer.credit_limit:
         so.status = "credit_hold"
         so.hold_note = f"Exposure {exposure:,.2f} exceeds credit limit {customer.credit_limit:,.2f}"
@@ -464,3 +487,51 @@ def decide_bill(user, bill, approve, reason):
     if approve:
         _queue_purchase_voucher(bill)
     return bill
+
+
+# ---------------------------------------------------------------- maintenance
+@transaction.atomic
+def log_breakdown(user, asset, description, opened_at=None):
+    if not asset.active:
+        raise ValidationError("Asset is not active.")
+    if not description.strip():
+        raise ValidationError("Describe the fault.")
+    return m.MaintenanceOrder.objects.create(asset=asset, kind="breakdown", description=description.strip(),
+                                             opened_at=opened_at or timezone.now(), created_by=user)
+
+
+@transaction.atomic
+def close_maintenance(user, order, action_taken, technician="", spares_note="", cost=0, closed_at=None):
+    if not order.is_open:
+        raise ValidationError(f"{order.doc_no} is already closed.")
+    if not action_taken.strip():
+        raise ValidationError("Record the action taken before closing.")
+    closed_at = closed_at or timezone.now()
+    if closed_at < order.opened_at:
+        raise ValidationError("Closing time cannot be before the fault was logged.")
+    order.closed_at, order.action_taken, order.technician = closed_at, action_taken.strip(), technician
+    order.spares_note, order.cost = spares_note, D(cost or 0)
+    order.save()
+    return order
+
+
+@transaction.atomic
+def complete_pm(user, schedule, action_taken="Completed as per routine", technician="", on_date=None):
+    on_date = on_date or timezone.localdate()
+    now = timezone.now()
+    order = m.MaintenanceOrder.objects.create(asset=schedule.asset, kind="preventive", description=schedule.task, opened_at=now,
+                                              closed_at=now, action_taken=action_taken, technician=technician, created_by=user)
+    schedule.last_done = on_date
+    schedule.save(update_fields=["last_done"])
+    return order
+
+
+def maintenance_kpis(days=30):
+    since = timezone.now() - timedelta(days=days)
+    closed = m.MaintenanceOrder.objects.filter(kind="breakdown", closed_at__isnull=False, opened_at__gte=since)
+    down = sum((o.downtime_hours for o in closed), D("0"))
+    today = timezone.localdate()
+    overdue = [p for p in m.PMSchedule.objects.select_related("asset") if p.next_due < today]
+    return {"open_breakdowns": m.MaintenanceOrder.objects.filter(kind="breakdown", closed_at__isnull=True).count(),
+            "downtime_hours": down, "breakdowns": closed.count(), "overdue_pm": overdue,
+            "mttr_hours": (down / closed.count()).quantize(D("0.01")) if closed.count() else D("0")}
