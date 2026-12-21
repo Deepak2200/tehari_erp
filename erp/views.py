@@ -1,4 +1,6 @@
+import csv
 import json
+from datetime import date
 from decimal import Decimal
 
 from django.contrib import messages
@@ -29,9 +31,10 @@ def _prep(sections):
     return out
 
 
-def page(request, title, *, sub="", forms=(), submit="", sections=(), status=200):
-    return render(request, "erp/page.html", {"title": title, "sub": sub, "forms": list(forms), "submit": submit,
-                                             "sections": _prep(sections)}, status=status)
+def page(request, title, *, sub="", forms=(), submit="", sections=(), status=200, buttons=(), daterange=None):
+    """buttons: [(name, label)] shown as POST buttons. daterange: {'from':..,'to':..,'csv':bool} shows a date filter bar."""
+    return render(request, "erp/page.html", {"title": title, "sub": sub, "forms": list(forms), "submit": submit, "buttons": list(buttons),
+                                             "daterange": daterange, "sections": _prep(sections)}, status=status)
 
 
 def _err(request, e):
@@ -503,3 +506,241 @@ def agent_receipts(request):
         except ValidationError:
             skipped += 1
     return JsonResponse({"imported": imported, "skipped": skipped, "unknown_customers": unknown})
+
+
+# ---------------------------------------------------------------- purchase orders
+def _is_mgr(user, *groups):
+    return user.is_superuser or user.groups.filter(name__in=set(groups) | {"Management"}).exists()
+
+
+@role_required("Purchase", "Finance")
+def purchase(request):
+    form = f.POForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        d = form.cleaned_data
+        try:
+            po = svc.create_po(request.user, d["supplier"], d["item"], d["qty_kg"], d["rate"], d["terms"], d["zero_cost"])
+            messages.success(request, f"{po.doc_no} created as draft. Someone else must approve it before receipt.")
+            return redirect("purchase_detail", pk=po.pk)
+        except ValidationError as e:
+            _err(request, e)
+    rows = []
+    for po in m.PurchaseOrder.objects.select_related("supplier").prefetch_related("lines__item").order_by("-id")[:40]:
+        ln = po.lines.first()
+        rows.append([(po.doc_no, f"/purchase/{po.pk}/"), str(po.supplier), ln.item.name if ln else "", f"{ln.qty_kg:,.0f}" if ln else "", f"{ln.rate}" if ln else "",
+                     f"{ln.received_kg:,.0f}" if ln else "", po.status])
+    return page(request, "Purchase orders", sub="A PO must be approved by someone other than its creator before material can be received against it.",
+                forms=[form], submit="Create purchase order",
+                sections=[{"title": "Orders", "headers": ["PO", "Supplier", "Material", "Ordered kg", "Rate", "Received kg", "Status"], "rows": rows}])
+
+
+@role_required("Purchase", "Finance")
+def purchase_detail(request, pk):
+    po = get_object_or_404(m.PurchaseOrder.objects.select_related("supplier", "created_by", "approved_by"), pk=pk)
+    lines = [[l.item.name, f"{l.qty_kg:,.0f}", f"{l.rate}", f"{l.received_kg:,.0f}"] for l in po.lines.select_related("item")]
+    lots = [[(l.lot_no, f"/lots/{l.pk}/"), f"{l.weighment.net_kg:,.0f}" if l.weighment else "", QC_TAG[l.qc_status]] for l in po.lot_set.select_related("weighment")]
+    info = [["Supplier", str(po.supplier)], ["Status", po.status], ["Created by", str(po.created_by or "-")], ["Approved by", str(po.approved_by or "-")],
+            ["Payable so far (QC-released x rate less claims)", f"{svc.po_expected_amount(po):,.2f}"]]
+    sections = [{"title": "", "headers": ["", ""], "rows": info}, {"title": "Lines", "headers": ["Material", "Ordered kg", "Rate", "Received kg"], "rows": lines},
+                {"title": "Receipts against this PO", "headers": ["Lot", "Net kg", "QC"], "rows": lots}]
+    if po.status == "draft":
+        can = _is_mgr(request.user, "Finance")
+        if can and request.method == "POST":
+            try:
+                svc.approve_po(request.user, po)
+                messages.success(request, f"{po.doc_no} approved.")
+                return redirect("purchase_detail", pk=pk)
+            except ValidationError as e:
+                _err(request, e)
+        return page(request, po.doc_no, sub="Draft: awaiting approval." if can else "Draft: waiting for Finance or Management to approve.",
+                    forms=[forms.Form()] if can else [], submit="Approve purchase order", sections=sections)
+    return page(request, po.doc_no, sections=sections)
+
+
+# ---------------------------------------------------------------- supplier claims and bills
+@role_required("Purchase", "QC", "Stores")
+def claims(request):
+    form = f.ClaimForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        d = form.cleaned_data
+        try:
+            c = svc.raise_claim(request.user, d["lot"], d["claim_type"], d["qty_kg"], d["amount"], d["note"])
+            messages.success(request, f"Claim of {c.amount:,.2f} raised against {c.lot.supplier}.")
+            return redirect("claims")
+        except ValidationError as e:
+            _err(request, e)
+    rows = [[(str(c.pk), f"/claims/{c.pk}/"), str(c.lot.supplier), c.lot.lot_no, c.get_claim_type_display(), f"{c.qty_kg:,.0f}", f"{c.amount:,.2f}", c.status]
+            for c in m.SupplierClaim.objects.select_related("lot__supplier").order_by("-id")[:50]]
+    return page(request, "Supplier claims", sub="Deductions are subtracted from the payable amount when the supplier's bill is verified.",
+                forms=[form], submit="Raise claim",
+                sections=[{"title": "Claims", "headers": ["#", "Supplier", "Lot", "Type", "Kg", "Amount", "Status"], "rows": rows}])
+
+
+@role_required("Finance")
+def claim_detail(request, pk):
+    c = get_object_or_404(m.SupplierClaim.objects.select_related("lot__supplier"), pk=pk)
+    if request.method == "POST" and c.status == "open":
+        try:
+            svc.claim_status(request.user, c, "settled" if "settle" in request.POST else "cancelled")
+            messages.success(request, "Claim updated.")
+            return redirect("claims")
+        except ValidationError as e:
+            _err(request, e)
+    info = [["Supplier", str(c.lot.supplier)], ["Lot", c.lot.lot_no], ["Type", c.get_claim_type_display()], ["Quantity", f"{c.qty_kg} kg"],
+            ["Amount", f"{c.amount:,.2f}"], ["Note", c.note], ["Status", c.status]]
+    return page(request, f"Claim #{c.pk}", sections=[{"title": "", "headers": ["", ""], "rows": info}],
+                buttons=[("settle", "Mark settled"), ("cancel", "Cancel claim")] if c.status == "open" else [])
+
+
+@role_required("Finance", "Purchase")
+def bills(request):
+    form = f.BillForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        d = form.cleaned_data
+        try:
+            b = svc.verify_bill(request.user, d["supplier"], d["bill_no"], d["bill_date"], d["po"], d["amount"])
+            (messages.success if b.status == "matched" else messages.warning)(request, f"Bill {b.bill_no}: {b.get_status_display()}. {b.note}")
+            return redirect("bills")
+        except ValidationError as e:
+            _err(request, e)
+    rows = [[(b.bill_no, f"/bills/{b.pk}/"), str(b.supplier), b.po.doc_no, f"{b.amount:,.2f}", f"{b.expected_amount:,.2f}", b.get_status_display()]
+            for b in m.PurchaseBill.objects.select_related("supplier", "po").order_by("-id")[:50]]
+    return page(request, "Supplier bill verification", sub="Three-way match: PO rate x QC-released received kg, less claims, against the bill (1% tolerance). Matched bills are queued to Tally.",
+                forms=[form], submit="Verify bill",
+                sections=[{"title": "Bills", "headers": ["Bill", "Supplier", "PO", "Bill amount", "Payable per ERP", "Status"], "rows": rows}])
+
+
+@role_required("Finance")
+def bill_detail(request, pk):
+    b = get_object_or_404(m.PurchaseBill.objects.select_related("supplier", "po", "created_by", "decided_by"), pk=pk)
+    info = [["Supplier", str(b.supplier)], ["PO", b.po.doc_no], ["Bill amount", f"{b.amount:,.2f}"], ["Payable per ERP", f"{b.expected_amount:,.2f}"],
+            ["Difference", f"{b.amount - b.expected_amount:+,.2f}"], ["Status", b.get_status_display()], ["Entered by", str(b.created_by or "")], ["Decided by", str(b.decided_by or "")], ["Note", b.note]]
+    sections = [{"title": "", "headers": ["", ""], "rows": info}]
+    if b.status == "mismatch":
+        form = f.BillDecisionForm(request.POST or None)
+        if request.method == "POST" and form.is_valid():
+            try:
+                svc.decide_bill(request.user, b, form.cleaned_data["decision"] == "approve", form.cleaned_data["reason"])
+                messages.success(request, "Decision recorded.")
+                return redirect("bills")
+            except ValidationError as e:
+                _err(request, e)
+        return page(request, f"Bill {b.bill_no}", sub="Mismatch: decide as an exception.", forms=[form], submit="Record decision", sections=sections)
+    return page(request, f"Bill {b.bill_no}", sections=sections)
+
+
+# ---------------------------------------------------------------- reports
+def _range(request):
+    def parse(v):
+        try:
+            return date.fromisoformat(v)
+        except (TypeError, ValueError):
+            return None
+    return parse(request.GET.get("from")), parse(request.GET.get("to"))
+
+
+def _r_supplier_quality(d1, d2):
+    lots = m.Lot.objects.filter(origin="receipt").select_related("supplier", "weighment")
+    if d1: lots = lots.filter(received_on__gte=d1)
+    if d2: lots = lots.filter(received_on__lte=d2)
+    agg = {}
+    for l in lots:
+        a = agg.setdefault(str(l.supplier), {"n": 0, "kg": D0, "rel": D0, "rej": D0, "held": D0, "claims": D0})
+        kg = l.weighment.net_kg if l.weighment else D0
+        a["n"] += 1; a["kg"] += kg
+        if l.qc_status == "released": a["rel"] += kg
+        elif l.qc_status == "rejected": a["rej"] += kg
+        elif l.qc_status in ("held", "quarantine"): a["held"] += kg
+    for c in m.SupplierClaim.objects.exclude(status="cancelled").select_related("lot__supplier"):
+        if str(c.lot.supplier) in agg: agg[str(c.lot.supplier)]["claims"] += c.amount
+    rows = [[k, a["n"], f"{a['kg']:,.0f}", f"{a['rel']:,.0f}", f"{a['rej']:,.0f}", f"{a['held']:,.0f}",
+             f"{(a['rej'] / a['kg'] * 100) if a['kg'] else 0:.1f}%", f"{a['claims']:,.2f}"] for k, a in sorted(agg.items())]
+    return ["Supplier", "Lots", "Received kg", "Released kg", "Rejected kg", "Held/pending kg", "Reject %", "Claims"], rows
+
+
+def _r_yield(d1, d2):
+    qs = m.ProductionBatch.objects.exclude(output_kg=0).select_related("order__recipe__product")
+    if d1: qs = qs.filter(created__date__gte=d1)
+    if d2: qs = qs.filter(created__date__lte=d2)
+    agg = {}
+    for b in qs:
+        a = agg.setdefault(b.order.recipe.product.name, {"n": 0, "i": D0, "o": D0, "r": D0, "l": D0, "v": 0})
+        a["n"] += 1; a["i"] += b.input_kg; a["o"] += b.output_kg; a["r"] += b.reject_kg; a["l"] += b.process_loss_kg; a["v"] += int(b.variance_flag)
+    rows = [[k, a["n"], f"{a['i']:,.0f}", f"{a['o']:,.0f}", f"{a['r']:,.0f}", f"{a['l']:,.0f}", f"{(a['o'] / a['i'] * 100) if a['i'] else 0:.1f}%", a["v"]] for k, a in sorted(agg.items())]
+    return ["Product", "Batches", "Input kg", "Output kg", "Rejected kg", "Process loss kg", "Yield", "Variance flags"], rows
+
+
+def _r_sales_customer(d1, d2):
+    qs = m.Dispatch.objects.select_related("so__customer").prefetch_related("lines")
+    if d1: qs = qs.filter(created__date__gte=d1)
+    if d2: qs = qs.filter(created__date__lte=d2)
+    agg = {}
+    for dc in qs:
+        a = agg.setdefault(dc.so.customer, {"n": 0, "kg": D0, "amt": D0})
+        a["n"] += 1; a["kg"] += sum((l.qty_kg for l in dc.lines.all()), D0); a["amt"] += dc.amount
+    rows = [[str(c), a["n"], f"{a['kg']:,.0f}", f"{a['amt']:,.2f}", f"{svc.customer_outstanding(c):,.2f}"] for c, a in sorted(agg.items(), key=lambda x: str(x[0]))]
+    return ["Customer", "Dispatches", "Dispatched kg", "Invoiced", "Outstanding (all time)"], rows
+
+
+def _r_stock_ageing(d1, d2):
+    today = date.today()
+    agg = (m.StockLedger.objects.values("lot_id").annotate(q=Sum("qty_kg")).exclude(q__lte=0))
+    lots = {l.pk: l for l in m.Lot.objects.filter(pk__in=[a["lot_id"] for a in agg]).select_related("item")}
+    rows = sorted(([lots[a["lot_id"]].lot_no, lots[a["lot_id"]].item.name, QC_TAG[lots[a["lot_id"]].qc_status], str(lots[a["lot_id"]].received_on),
+                    (today - lots[a["lot_id"]].received_on).days, f"{a['q']:,.0f}"] for a in agg), key=lambda r: -r[4])
+    return ["Lot", "Item", "QC status", "Received", "Age (days)", "On hand kg"], rows
+
+
+def _r_sustainability(d1, d2):
+    lots = m.Lot.objects.filter(origin="receipt").select_related("weighment")
+    batches = m.ProductionBatch.objects.all()
+    if d1: lots, batches = lots.filter(received_on__gte=d1), batches.filter(created__date__gte=d1)
+    if d2: lots, batches = lots.filter(received_on__lte=d2), batches.filter(created__date__lte=d2)
+    received = sum((l.weighment.net_kg for l in lots if l.weighment), D0)
+    rejected = sum((l.weighment.net_kg for l in lots if l.weighment and l.qc_status == "rejected"), D0)
+    agg = batches.aggregate(i=Sum("input_kg"), o=Sum("output_kg"), r=Sum("reject_kg"), l=Sum("process_loss_kg"))
+    inp, out, rej, loss = (agg[k] or D0 for k in ("i", "o", "r", "l"))
+    diverted = out
+    rows = [["Food by-product received (recorded weighment)", f"{received:,.0f} kg"], ["Rejected at QC (not used as feed)", f"{rejected:,.0f} kg"],
+            ["Processed in production batches", f"{inp:,.0f} kg"], ["Finished feed produced", f"{out:,.0f} kg"], ["Rejected in production", f"{rej:,.0f} kg"],
+            ["Process loss", f"{loss:,.0f} kg"], ["Waste turned into feed (finished output)", f"{diverted:,.0f} kg"],
+            ["Share of received material turned into feed", f"{(diverted / received * 100) if received else 0:.1f}%"]]
+    return ["Measure", "Value"], rows
+
+
+D0 = Decimal("0")
+REPORTS = {
+    "supplier-quality": ("Supplier receipts and quality", _r_supplier_quality, "Received, released, rejected and held kg by supplier, with claims."),
+    "yield": ("Production yield by product", _r_yield, "Input, output, loss and yield per product."),
+    "sales-customer": ("Sales and outstanding by customer", _r_sales_customer, "Dispatched quantity, invoiced value and current outstanding."),
+    "stock-ageing": ("Stock ageing", _r_stock_ageing, "Every lot with stock on hand, oldest first."),
+    "sustainability": ("Sustainability: food waste turned into feed", _r_sustainability, "Based only on recorded weighments and batch weights, not estimates."),
+}
+
+
+@login_required
+def reports(request):
+    rows = [[(title, f"/reports/{slug}/"), desc] for slug, (title, _, desc) in REPORTS.items()]
+    return page(request, "Report centre", sub="Open a report, filter by date where it applies, and export to CSV (opens in Excel).",
+                sections=[{"title": "", "headers": ["Report", "What it shows"], "rows": rows}])
+
+
+@login_required
+def report_view(request, slug):
+    if slug not in REPORTS:
+        from django.http import Http404
+        raise Http404
+    title, fn, desc = REPORTS[slug]
+    d1, d2 = _range(request)
+    headers, rows = fn(d1, d2)
+    if request.GET.get("format") == "csv":
+        from django.http import HttpResponse
+        resp = HttpResponse(content_type="text/csv")
+        resp["Content-Disposition"] = f'attachment; filename="{slug}.csv"'
+        w = csv.writer(resp)
+        w.writerow(headers)
+        w.writerows(rows)
+        return resp
+    rng = f" ({d1 or 'start'} to {d2 or 'today'})" if (d1 or d2) else ""
+    return page(request, title + rng, sub=desc, sections=[{"title": "", "headers": headers, "rows": rows}],
+                daterange={"from": d1.isoformat() if d1 else "", "to": d2.isoformat() if d2 else "", "csv": True})

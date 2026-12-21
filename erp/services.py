@@ -1,4 +1,5 @@
 """Business operations. All state changes go through here so rules are enforced in one place."""
+from datetime import date
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
@@ -346,3 +347,120 @@ def approve_count(user, count):
     count.status, count.approved_by = "approved", user
     count.save(update_fields=["status", "approved_by"])
     return count
+
+
+# ---------------------------------------------------------------- purchase orders
+@transaction.atomic
+def create_po(user, supplier, item, qty_kg, rate, terms="", zero_cost=False):
+    if supplier.kind != "supplier" or not supplier.approved:
+        raise ValidationError("Supplier is not approved.")
+    if item.item_type != "raw":
+        raise ValidationError("Purchase orders here are for raw materials.")
+    if D(qty_kg) <= 0 or D(rate) < 0:
+        raise ValidationError("Quantity must be positive and the rate cannot be negative.")
+    if D(rate) == 0 and not zero_cost:
+        raise ValidationError("A zero rate needs the 'zero-cost collection' box ticked; Finance approves it with the PO.")
+    po = m.PurchaseOrder.objects.create(supplier=supplier, terms=terms, zero_cost_approved=bool(zero_cost), created_by=user)
+    m.PurchaseOrderLine.objects.create(po=po, item=item, qty_kg=D(qty_kg), rate=D(rate))
+    return po
+
+
+@transaction.atomic
+def approve_po(user, po):
+    if po.status != "draft":
+        raise ValidationError(f"{po.doc_no} is {po.status}, not draft.")
+    if po.created_by_id == user.id:
+        raise ValidationError("A purchase order cannot be approved by the person who created it.")
+    if not po.supplier.approved:
+        raise ValidationError("Supplier is no longer approved.")
+    if not po.lines.exists():
+        raise ValidationError("Purchase order has no lines.")
+    po.status, po.approved_by = "approved", user
+    po.save(update_fields=["status", "approved_by"])
+    return po
+
+
+# ---------------------------------------------------------------- supplier claims
+@transaction.atomic
+def raise_claim(user, lot, claim_type, qty_kg, amount, note=""):
+    if lot.origin != "receipt" or not lot.supplier_id:
+        raise ValidationError("Claims can only be raised against supplier receipt lots.")
+    qty_kg, amount = D(qty_kg), D(amount)
+    if qty_kg <= 0 or amount <= 0:
+        raise ValidationError("Quantity and amount must be positive.")
+    if lot.weighment and qty_kg > lot.weighment.net_kg:
+        raise ValidationError(f"Claim quantity exceeds the received {lot.weighment.net_kg} kg.")
+    return m.SupplierClaim.objects.create(lot=lot, claim_type=claim_type, qty_kg=qty_kg, amount=amount, note=note, created_by=user)
+
+
+def claim_status(user, claim, new_status):
+    if claim.status != "open":
+        raise ValidationError("Only open claims can be changed.")
+    if new_status not in ("settled", "cancelled"):
+        raise ValidationError("Unknown status.")
+    claim.status = new_status
+    claim.save(update_fields=["status"])
+    return claim
+
+
+# ---------------------------------------------------------------- purchase bill matching (PO vs QC-accepted receipt vs bill)
+BILL_TOLERANCE_PCT = D("1")
+
+
+def po_expected_amount(po):
+    """Payable = QC-released received kg x PO rate, minus claim deductions. Rejected, held and quarantined lots are not payable."""
+    total = D("0")
+    for lot in m.Lot.objects.filter(po=po, qc_status="released").select_related("weighment"):
+        line = po.lines.filter(item=lot.item).first()
+        if line and lot.weighment:
+            total += lot.weighment.net_kg * line.rate
+    claims = m.SupplierClaim.objects.filter(lot__po=po).exclude(status="cancelled").aggregate(t=Sum("amount"))["t"] or D("0")
+    return (total - claims).quantize(D("0.01"))
+
+
+def _queue_purchase_voucher(bill):
+    m.TallyOutbox.objects.get_or_create(
+        erp_doc_type="purchase_bill", erp_doc_id=bill.pk, voucher_type="Purchase",
+        defaults={"payload": {"bill_no": bill.bill_no, "date": bill.bill_date.isoformat(), "supplier": bill.supplier.name,
+                              "supplier_ledger": bill.supplier.tally_ledger_ref or bill.supplier.name, "amount": str(bill.amount),
+                              "narration": f"{bill.po.doc_no} / {bill.bill_no}"}})
+
+
+@transaction.atomic
+def verify_bill(user, supplier, bill_no, bill_date, po, amount):
+    if po.supplier_id != supplier.id:
+        raise ValidationError("The purchase order belongs to a different supplier.")
+    amount = D(amount)
+    if isinstance(bill_date, str):
+        try:
+            bill_date = date.fromisoformat(bill_date)
+        except ValueError:
+            raise ValidationError("Bill date must be YYYY-MM-DD.")
+    if amount <= 0:
+        raise ValidationError("Bill amount must be positive.")
+    if m.PurchaseBill.objects.filter(supplier=supplier, bill_no=bill_no.strip()).exists():
+        raise ValidationError(f"Bill {bill_no} from {supplier} was already entered.")
+    expected = po_expected_amount(po)
+    ok = expected > 0 and abs(amount - expected) <= expected * BILL_TOLERANCE_PCT / 100
+    bill = m.PurchaseBill.objects.create(supplier=supplier, bill_no=bill_no.strip(), bill_date=bill_date, po=po, amount=amount,
+                                         expected_amount=expected, status="matched" if ok else "mismatch", created_by=user,
+                                         note="" if ok else f"Bill {amount:,.2f} vs payable {expected:,.2f}")
+    if ok:
+        _queue_purchase_voucher(bill)
+    return bill
+
+
+@transaction.atomic
+def decide_bill(user, bill, approve, reason):
+    if bill.status != "mismatch":
+        raise ValidationError("Only mismatched bills need a decision.")
+    if bill.created_by_id == user.id:
+        raise ValidationError("A mismatched bill must be decided by someone other than the person who entered it.")
+    if not reason.strip():
+        raise ValidationError("A reason is required.")
+    bill.status = "approved" if approve else "rejected"
+    bill.decided_by, bill.note = user, f"{bill.note}. {'Approved' if approve else 'Rejected'}: {reason}"[:250]
+    bill.save()
+    if approve:
+        _queue_purchase_voucher(bill)
+    return bill

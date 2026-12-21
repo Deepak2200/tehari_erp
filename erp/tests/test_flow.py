@@ -418,3 +418,103 @@ class BootstrapTests(TestCase):
         self.assertTrue(m.Item.objects.filter(code="FG-RN").exists())
         self.assertEqual(m.Recipe.objects.count(), 2)
         self.assertFalse(User.objects.filter(username="qc").exists())  # no demo users without SEED_DEMO_PASSWORD
+
+
+class ProcurementTests(FlowBase):
+    def setUp(self):
+        self.buyer = User.objects.get(username="purchase")
+        self.po = svc.create_po(self.buyer, self.sup, self.bis, 20000, 5, "net 30")
+
+    def received_po(self, gross=18500, tare=6200):
+        svc.approve_po(self.user, self.po)
+        lot = self.receive(po=self.po).lot
+        svc.record_inspection(self.user, lot, GOOD_RM, "release")
+        return lot
+
+    def test_po_four_eyes_and_receipt_gate(self):
+        with self.assertRaises(ValidationError):
+            svc.approve_po(self.buyer, self.po)           # creator cannot approve
+        with self.assertRaises(ValidationError):
+            self.receive(po=self.po)                      # draft PO cannot be received against
+        svc.approve_po(self.user, self.po)
+        self.assertEqual(self.receive(po=self.po).lot.po, self.po)
+
+    def test_zero_rate_needs_zero_cost_flag(self):
+        with self.assertRaises(ValidationError):
+            svc.create_po(self.buyer, self.sup, self.bis, 1000, 0)
+        self.assertTrue(svc.create_po(self.buyer, self.sup, self.bis, 1000, 0, zero_cost=True).zero_cost_approved)
+
+    def test_payable_counts_only_released_lots_less_claims(self):
+        lot = self.received_po()                                       # 12,300 kg x 5
+        self.assertEqual(svc.po_expected_amount(self.po), D("61500.00"))
+        bad = self.receive(po=self.po).lot                             # stays quarantined: not payable
+        self.assertEqual(svc.po_expected_amount(self.po), D("61500.00"))
+        svc.raise_claim(self.user, lot, "contamination", 300, 1500, "stones")
+        self.assertEqual(svc.po_expected_amount(self.po), D("60000.00"))
+
+    def test_bill_matching_flow(self):
+        lot = self.received_po()
+        svc.raise_claim(self.user, lot, "short", 300, 1500)
+        ok = svc.verify_bill(self.buyer, self.sup, "B-1", "2026-12-05", self.po, "60000")
+        self.assertEqual(ok.status, "matched")
+        self.assertTrue(m.TallyOutbox.objects.filter(voucher_type="Purchase", erp_doc_id=ok.pk).exists())
+        with self.assertRaises(ValidationError):                       # duplicate supplier bill
+            svc.verify_bill(self.buyer, self.sup, "B-1", "2026-12-05", self.po, "60000")
+        bad = svc.verify_bill(self.buyer, self.sup, "B-2", "2026-12-05", self.po, "65000")
+        self.assertEqual(bad.status, "mismatch")
+        self.assertFalse(m.TallyOutbox.objects.filter(erp_doc_id=bad.pk, voucher_type="Purchase").exists())
+        with self.assertRaises(ValidationError):
+            svc.decide_bill(self.buyer, bad, True, "ok")               # entered it, cannot decide it
+        with self.assertRaises(ValidationError):
+            svc.decide_bill(self.user, bad, True, "")                  # reason required
+        svc.decide_bill(self.user, bad, True, "Freight agreed by phone")
+        self.assertTrue(m.TallyOutbox.objects.filter(erp_doc_id=bad.pk, voucher_type="Purchase").exists())
+
+    def test_bill_for_unreceived_po_is_a_mismatch(self):
+        svc.approve_po(self.user, self.po)
+        self.assertEqual(svc.verify_bill(self.buyer, self.sup, "B-9", "2026-12-05", self.po, "100").status, "mismatch")
+
+    def test_claim_cannot_exceed_received_quantity(self):
+        lot = self.receive().lot
+        with self.assertRaises(ValidationError):
+            svc.raise_claim(self.user, lot, "short", 99999, 10)
+
+
+class ReportTests(FlowBase):
+    def test_reports_render_csv_and_sustainability_math(self):
+        lot = self.released_lot()
+        rejected = self.receive().lot
+        svc.record_inspection(self.user, rejected, {**GOOD_RM, "moisture": "25"}, "reject", reason="wet")
+        self.make_batch(lot, qty=10000, out=9600, rej=100)
+        self.client.login(username="management", password="Test-pass-123")
+        self.assertEqual(self.client.get("/reports/").status_code, 200)
+        for slug in ["supplier-quality", "yield", "sales-customer", "stock-ageing", "sustainability"]:
+            self.assertEqual(self.client.get(f"/reports/{slug}/").status_code, 200, slug)
+            r = self.client.get(f"/reports/{slug}/?format=csv")
+            self.assertEqual(r["Content-Type"], "text/csv")
+        self.assertEqual(self.client.get("/reports/nope/").status_code, 404)
+        r = self.client.get("/reports/sustainability/?from=2026-01-01&to=2099-01-01")
+        self.assertContains(r, "24,600 kg")          # received: 12,300 x 2 lots
+        self.assertContains(r, "9,600 kg")           # finished feed produced
+        self.assertContains(r, "39.0%")              # 9,600 / 24,600
+        self.assertContains(r, 'value="2026-01-01"')  # date filter keeps ISO value
+
+    def test_purchase_pages_and_roles(self):
+        self.client.login(username="purchase", password="Test-pass-123")
+        for name in ["purchase", "claims"]:
+            self.assertEqual(self.client.get(reverse(name)).status_code, 200, name)
+        self.assertEqual(self.client.get(reverse("bills")).status_code, 200)
+        self.assertEqual(self.client.get(reverse("credit")).status_code, 403)
+        self.client.post("/purchase/", {"supplier": self.sup.pk, "item": self.bis.pk, "qty_kg": "5000", "rate": "4.5"})
+        po = m.PurchaseOrder.objects.get()
+        self.client.post(f"/purchase/{po.pk}/")                         # creator tries to approve (page shows no form to them)
+        po.refresh_from_db()
+        self.assertEqual(po.status, "draft")
+        self.client.login(username="finance", password="Test-pass-123")
+        self.client.post(f"/purchase/{po.pk}/")
+        po.refresh_from_db()
+        self.assertEqual(po.status, "approved")
+        c = svc.raise_claim(self.user, self.receive().lot, "quality", 100, 450)
+        self.client.post(f"/claims/{c.pk}/", {"settle": "1"})
+        c.refresh_from_db()
+        self.assertEqual(c.status, "settled")

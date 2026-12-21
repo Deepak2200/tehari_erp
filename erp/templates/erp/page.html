@@ -4,5 +4,8 @@
 {% if forms %}<div class="card"><form method="post">{% csrf_token %}
 {% for item in forms %}{% if item.management_form %}{{ item.management_form }}{% for fm in item %}<div style="border-top:1px solid #eee;padding-top:8px">{{ fm.as_p }}</div>{% endfor %}{% else %}{{ item.as_p }}{% endif %}{% endfor %}
 <button type="submit">{{ submit|default:"Save" }}</button></form></div>{% endif %}
+{% if buttons %}<div class="card"><form method="post">{% csrf_token %}{% for name, label in buttons %}<button name="{{ name }}" value="1"{% if not forloop.first %} style="background:#555"{% endif %}>{{ label }}</button> {% endfor %}</form></div>{% endif %}
+{% if daterange %}<div class="card"><form method="get">From <input type="date" name="from" value="{{ daterange.from|default_if_none:'' }}"> To <input type="date" name="to" value="{{ daterange.to|default_if_none:'' }}"> <button>Apply</button>
+{% if daterange.csv %}<button name="format" value="csv" style="background:#555">Export CSV</button>{% endif %}</form></div>{% endif %}
 {% include "erp/_sections.html" %}
 {% endblock %}

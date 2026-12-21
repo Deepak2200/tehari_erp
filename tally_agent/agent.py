@@ -19,6 +19,7 @@ TOKEN = os.environ["TALLY_AGENT_TOKEN"]
 TALLY = os.environ.get("TALLY_URL", "http://localhost:9000")
 COMPANY = os.environ.get("TALLY_COMPANY", "")
 SALES_LEDGER = os.environ.get("TALLY_SALES_LEDGER", "Sales")
+PURCHASE_LEDGER = os.environ.get("TALLY_PURCHASE_LEDGER", "Purchase")
 
 
 def erp(path, body=None):
@@ -41,6 +42,19 @@ def sales_voucher_xml(p):
 </VOUCHER></TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>"""
 
 
+def purchase_voucher_xml(p):
+    date = p["date"].replace("-", "")
+    amt = escape(p["amount"])
+    return f"""<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA>
+<REQUESTDESC><REPORTNAME>Vouchers</REPORTNAME><STATICVARIABLES><SVCURRENTCOMPANY>{escape(COMPANY)}</SVCURRENTCOMPANY></STATICVARIABLES></REQUESTDESC>
+<REQUESTDATA><TALLYMESSAGE xmlns:UDF="TallyUDF"><VOUCHER VCHTYPE="Purchase" ACTION="Create">
+<DATE>{date}</DATE><VOUCHERNUMBER>{escape(p['bill_no'])}</VOUCHERNUMBER><NARRATION>{escape(p['narration'])}</NARRATION>
+<PARTYLEDGERNAME>{escape(p['supplier_ledger'])}</PARTYLEDGERNAME>
+<ALLLEDGERENTRIES.LIST><LEDGERNAME>{escape(p['supplier_ledger'])}</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>{amt}</AMOUNT></ALLLEDGERENTRIES.LIST>
+<ALLLEDGERENTRIES.LIST><LEDGERNAME>{escape(PURCHASE_LEDGER)}</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><AMOUNT>-{amt}</AMOUNT></ALLLEDGERENTRIES.LIST>
+</VOUCHER></TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>"""
+
+
 def post_to_tally(xml):
     req = urllib.request.Request(TALLY, data=xml.encode(), headers={"Content-Type": "text/xml"})
     with urllib.request.urlopen(req, timeout=30) as r:
@@ -50,11 +64,13 @@ def post_to_tally(xml):
 def run_once():
     for v in erp("/api/tally/pending/")["vouchers"]:
         try:
-            if v["type"] != "Sales":
+            builders = {"Sales": (sales_voucher_xml, "invoice_no"), "Purchase": (purchase_voucher_xml, "bill_no")}
+            if v["type"] not in builders:
                 raise ValueError(f"Unsupported voucher type {v['type']}")
-            reply = post_to_tally(sales_voucher_xml(v["payload"]))
+            build, ref_key = builders[v["type"]]
+            reply = post_to_tally(build(v["payload"]))
             if "<CREATED>1</CREATED>" in reply or "<ALTERED>1</ALTERED>" in reply:
-                erp("/api/tally/ack/", {"id": v["id"], "status": "posted", "tally_ref": v["payload"]["invoice_no"]})
+                erp("/api/tally/ack/", {"id": v["id"], "status": "posted", "tally_ref": v["payload"][ref_key]})
             else:
                 erp("/api/tally/ack/", {"id": v["id"], "status": "failed", "error": reply[:400]})
         except Exception as e:  # report and continue with the next voucher

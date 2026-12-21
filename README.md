@@ -15,13 +15,16 @@ Manufacturing ERP for Taheri Enterprises (cattle feed from industrial food by-pr
 | Sales and dispatch | Sales orders, dispatch of released lots only, outbound weighment must match bags x bag weight, order balance tracking, invoice number |
 | Traceability | Batch to supplier lots and vehicles, supplier lot to batches and customers, recall hold with affected shipments |
 | Tally | Outbox with duplicate prevention, token-protected agent API, retry of failed postings, sample outbound agent (untested against live Tally) |
+| Purchasing | PO creation and approval (creator cannot approve; zero-rate needs a zero-cost flag), receipts only against approved POs |
+| Supplier claims and bills | Claims against receipt lots; three-way bill match (PO rate x QC-released kg, less claims, 1% tolerance); duplicate bills blocked; mismatches need a second person's decision; matched bills queue a Purchase voucher for Tally |
+| Reports | Report centre with CSV export and date filters: supplier quality, production yield, sales and outstanding, stock ageing, and a sustainability report (food waste turned into feed, from recorded weights only) |
 | Credit control | Orders that would push a customer past their credit limit (outstanding + open orders + this order) go on credit hold; dispatch is blocked until Finance releases with a reason. Receipts reduce outstanding (manual entry, or import API, idempotent by reference) |
 | Costing | Provisional batch cost: material (PO rate, else item standard cost) + bags + conversion cost, cost per kg and per MT, margin vs average order rate |
 | Expenses | Capture by head and cost centre with totals |
 | Stock counts | Frozen book quantities, count entry, variance approval by a different user, adjustments posted to the ledger |
-| Controls | Role-based access (8 roles), audit trail, Django admin for masters, POs, recipes, specs |
+| Controls | Role-based access (9 roles), audit trail, Django admin for masters, POs, recipes, specs |
 
-Not yet built (see `docs/Taheri_ERP_Screen_Spec.xlsx` for the full 107-screen scope): quotations, supplier claims and returns, supplier invoice matching, maintenance, report centre, sustainability report, label printing, automated weighbridge reading, and the agent-side reader that pulls receipts and balances out of Tally (the ERP side, `/api/tally/receipts/`, is ready).
+Not yet built (see `docs/Taheri_ERP_Screen_Spec.xlsx` for the full 107-screen scope): quotations, supplier returns, maintenance, label printing, automated weighbridge reading, and the agent-side reader that pulls receipts and balances out of Tally (the ERP side, `/api/tally/receipts/`, is ready).
 
 ## Run it
 
@@ -46,7 +49,7 @@ Before first use, in `/admin/`: confirm locations, items, supplier approvals, QC
 python manage.py test
 ```
 
-39 tests cover gate rules, QC gates, genealogy, yield variance, dispatch weight checks, rollback on failure, recall, role restrictions, the audit trail, the Tally agent API and credit holds, receipts, costing arithmetic, stock counts, and a full workflow driven through the HTML forms.
+47 tests cover gate rules, QC gates, genealogy, yield variance, dispatch weight checks, rollback on failure, recall, role restrictions, the audit trail, the Tally agent API and credit holds, receipts, costing arithmetic, stock counts, and a full workflow driven through the HTML forms.
 
 ## Configuration
 
@@ -74,7 +77,7 @@ The app sets itself up on its first request: it creates the database tables, you
    | `DJANGO_SECRET_KEY` | any long random string (required) |
    | `DJANGO_SUPERUSER_USERNAME` | the admin login you want, e.g. `admin` |
    | `DJANGO_SUPERUSER_PASSWORD` | a strong password |
-   | `SEED_DEMO_PASSWORD` | *optional*: also creates the 8 role demo users (security, stores, qc, production, sales, dispatch, finance, management) with this password |
+   | `SEED_DEMO_PASSWORD` | *optional*: also creates the 9 role demo users (security, stores, purchase, qc, production, sales, dispatch, finance, management) with this password |
 
 3. **Redeploy** (Deployments, Redeploy). Open the site and sign in with the admin login. The first page load takes a few seconds longer while it sets up.
 
@@ -106,4 +109,4 @@ Business rules live in `erp/services.py`; model `save()` methods add a second la
 - Single-currency, single-company, single-plant defaults; GST calculation is not implemented (invoice amount is quantity x rate). Customer outstanding is an operational figure (dispatch invoices minus recorded receipts); Tally remains the book of record. Costing rates (item standard cost, conversion cost, bag cost) are placeholders to be set in Admin.
 - Stock ledger immutability is enforced at the model layer; add database-level permissions in production.
 - Approval workflows are limited to role checks; value-band approvals are not yet built.
-- Not load tested. The 39 tests pass on both SQLite and PostgreSQL 16.
+- Not load tested. The 47 tests pass on both SQLite and PostgreSQL 16.

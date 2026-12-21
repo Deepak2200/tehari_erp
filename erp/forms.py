@@ -115,3 +115,33 @@ class StartCountForm(forms.Form):
 class CountLineForm(forms.Form):
     line_id = forms.IntegerField(widget=forms.HiddenInput)
     actual_kg = forms.DecimalField(min_value=Decimal("0"), decimal_places=3, required=False)
+
+
+class POForm(forms.Form):
+    supplier = forms.ModelChoiceField(m.Party.objects.filter(kind="supplier", approved=True, active=True))
+    item = forms.ModelChoiceField(m.Item.objects.filter(item_type="raw", active=True), label="Material")
+    qty_kg = forms.DecimalField(min_value=Decimal("0.001"), decimal_places=3, label="Quantity (kg)")
+    rate = forms.DecimalField(min_value=Decimal("0"), decimal_places=2, label="Rate per kg")
+    zero_cost = forms.BooleanField(required=False, label="Zero-cost or service collection (Finance approval)")
+    terms = forms.CharField(required=False, widget=forms.Textarea(attrs={"rows": 2}))
+
+
+class ClaimForm(forms.Form):
+    lot = forms.ModelChoiceField(m.Lot.objects.filter(origin="receipt").order_by("-id"))
+    claim_type = forms.ChoiceField(choices=m.SupplierClaim.TYPES)
+    qty_kg = forms.DecimalField(min_value=Decimal("0.001"), decimal_places=3, label="Affected quantity (kg)")
+    amount = forms.DecimalField(min_value=Decimal("0.01"), decimal_places=2, label="Deduction amount")
+    note = forms.CharField(max_length=250, required=False)
+
+
+class BillForm(forms.Form):
+    supplier = forms.ModelChoiceField(m.Party.objects.filter(kind="supplier"))
+    po = forms.ModelChoiceField(m.PurchaseOrder.objects.exclude(status__in=["draft", "cancelled"]), label="Purchase order")
+    bill_no = forms.CharField(max_length=40, label="Supplier bill no.")
+    bill_date = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}))
+    amount = forms.DecimalField(min_value=Decimal("0.01"), decimal_places=2, label="Bill amount")
+
+
+class BillDecisionForm(forms.Form):
+    decision = forms.ChoiceField(choices=[("approve", "Approve as an exception"), ("reject", "Reject the bill")])
+    reason = forms.CharField(widget=forms.Textarea(attrs={"rows": 2}))

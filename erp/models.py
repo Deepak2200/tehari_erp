@@ -108,6 +108,8 @@ class PurchaseOrder(models.Model):
     terms = models.TextField(blank=True)
     status = models.CharField(max_length=10, choices=STATUS, default="draft")
     zero_cost_approved = models.BooleanField(default=False)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="pos_created")
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="pos_approved")
 
     def save(self, *a, **k):
         if not self.doc_no:
@@ -513,3 +515,34 @@ class StockCountLine(models.Model):
     @property
     def variance_kg(self):
         return None if self.actual_kg is None else self.actual_kg - self.book_kg
+
+
+# ---------------------------------------------------------------- supplier claims and bill matching
+class SupplierClaim(models.Model):
+    TYPES = [("short", "Short delivery"), ("contamination", "Contamination"), ("quality", "Quality below spec"), ("other", "Other")]
+    lot = models.ForeignKey(Lot, on_delete=models.PROTECT, related_name="claims")
+    claim_type = models.CharField(max_length=14, choices=TYPES)
+    qty_kg = models.DecimalField(**KG)
+    amount = models.DecimalField(max_digits=14, decimal_places=2, help_text="Deduction to recover from the supplier")
+    note = models.CharField(max_length=250, blank=True)
+    status = models.CharField(max_length=10, choices=[("open", "Open"), ("settled", "Settled"), ("cancelled", "Cancelled")], default="open")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    created = models.DateTimeField(auto_now_add=True)
+
+
+class PurchaseBill(models.Model):
+    STATUS = [("matched", "Matched"), ("mismatch", "Mismatch: needs approval"), ("approved", "Approved with exception"), ("rejected", "Rejected")]
+    supplier = models.ForeignKey(Party, on_delete=models.PROTECT, limit_choices_to={"kind": "supplier"})
+    bill_no = models.CharField(max_length=40)
+    bill_date = models.DateField()
+    po = models.ForeignKey(PurchaseOrder, on_delete=models.PROTECT)
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    expected_amount = models.DecimalField(max_digits=14, decimal_places=2)
+    status = models.CharField(max_length=10, choices=STATUS)
+    note = models.CharField(max_length=250, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="bills_created")
+    decided_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="bills_decided")
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = [("supplier", "bill_no")]  # the same supplier bill cannot be entered twice
