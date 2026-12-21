@@ -117,3 +117,17 @@ Business rules live in `erp/services.py`; model `save()` methods add a second la
 - Stock ledger immutability is enforced at the model layer; add database-level permissions in production.
 - Approval workflows are limited to role checks; value-band approvals are not yet built.
 - Not load tested. The 72 tests pass on both SQLite and PostgreSQL 16.
+
+## Demo data and dashboard
+
+`python manage.py seed_demo` creates roles and master data. `python manage.py seed_history` then adds about 60 days of invented but
+realistic activity (receipts, QC, batches, sales, dispatches, receipts of cash, expenses, maintenance, bills, quotations, a customer return
+and a stock count) through the normal business rules, so every screen and every dashboard chart has something to show. It does nothing if
+history already exists. The figures are illustrative only; do not run it on a live company database.
+
+To fill the Vercel/Neon database, run it once from your own computer (it is too long for a serverless request):
+
+    set DATABASE_URL=<your Neon connection string>
+    python manage.py migrate
+    python manage.py seed_demo
+    python manage.py seed_history

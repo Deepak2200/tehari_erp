@@ -1,6 +1,41 @@
 {% extends "erp/base.html" %}{% block title %}Dashboard{% endblock %}
 {% block content %}
-<h2>Dashboard</h2><p class="sub">Live figures from the stock ledger and workflow queues.</p>
+<style>
+.kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:16px}
+.kpi{background:linear-gradient(135deg,#c8102e,#8f0a20);color:#fff;border-radius:10px;padding:14px 16px}
+.kpi:nth-child(2){background:linear-gradient(135deg,#1f6f50,#14503a)}.kpi:nth-child(3){background:linear-gradient(135deg,#2f5d8a,#1f4166)}
+.kpi:nth-child(4){background:linear-gradient(135deg,#e0a100,#b07d00)}.kpi:nth-child(5){background:linear-gradient(135deg,#444,#222)}
+.kpi b{display:block;font-size:22px}.kpi span{font-size:12px;opacity:.85}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.grid2 .card{margin-bottom:0}.grid2+.grid2{margin-top:16px}.grid2{margin-bottom:16px}
+.card h3{margin:0 0 2px;font-size:14px}.card .hint{color:var(--mut);font-size:12px;margin:0 0 8px}
+.chart{width:100%;height:auto;display:block}.chart-empty{color:#999;padding:30px 0;text-align:center}
+.key{display:flex;gap:14px;font-size:12px;color:var(--mut);margin-bottom:4px}.key i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px}
+.donut{display:flex;align-items:center;gap:18px;flex-wrap:wrap}.donut ul{list-style:none;margin:0;padding:0;flex:1;min-width:190px}
+.donut li{padding:4px 0;font-size:13px;border-bottom:1px solid var(--line)}.donut li i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px}
+.donut li b{float:right}.donut li small{display:block;color:var(--mut);margin-left:18px}
+.chart circle{transition:r .15s}.chart circle:hover{r:6}
+@media(max-width:1000px){.kpis{grid-template-columns:1fr 1fr}.grid2{grid-template-columns:1fr}}
+</style>
+<h2>Dashboard</h2><p class="sub">Live figures from the stock ledger and workflow queues. Hover over any point or bar for the exact value.</p>
+
+<div class="kpis">{% for label, val in kpis %}<div class="kpi"><b>{{ val }}</b><span>{{ label }}</span></div>{% endfor %}</div>
+
+<div class="grid2">
+  <div class="card"><h3>Production and dispatch, last 30 days</h3><p class="hint">Kilograms per day</p>
+    <div class="key"><span><i style="background:#1f6f50"></i>Produced</span><span><i style="background:#c8102e"></i>Dispatched</span></div>{{ c_flow }}</div>
+  <div class="card"><h3>Invoiced and collected, last 8 weeks</h3><p class="hint">Rupees per week, GST included</p>
+    <div class="key"><span><i style="background:#c8102e"></i>Invoiced</span><span><i style="background:#1f6f50"></i>Collected</span></div>{{ c_cash }}</div>
+</div>
+<div class="grid2">
+  <div class="card"><h3>Stock by quality status</h3><p class="hint">What is on hand right now and whether it can be used or sold</p>{{ c_stock }}</div>
+  <div class="card"><h3>Batch yield</h3><p class="hint">Last 24 batches; the shaded band is the 90 to 96 percent working range</p>{{ c_yield }}</div>
+</div>
+<div class="grid2">
+  <div class="card"><h3>Top suppliers by quantity, last 60 days</h3><p class="hint">Kilograms received at the gate</p>{{ c_sup }}</div>
+  <div class="card"><h3>Money owed by customers</h3><p class="hint">Invoices less receipts and credit notes</p>{{ c_recv }}</div>
+</div>
+
 <div class="tiles">{% for label, val in tiles %}<div class="card tile"><b>{{ val }}</b><span>{{ label }}</span></div>{% endfor %}</div>
 <div class="card"><b>Lots waiting for QC</b>
 <table><tr><th>Lot</th><th>Material</th><th>Supplier</th><th>Status</th></tr>

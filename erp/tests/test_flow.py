@@ -4,6 +4,7 @@ from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.test import TestCase
+from django.utils import timezone
 from django.urls import reverse
 
 from erp import models as m
@@ -944,3 +945,32 @@ class LoginPageTests(TestCase):
         self.client.logout()
         r = self.client.post("/accounts/login/", {"username": "tester", "password": "Good-pass-123"})
         self.assertRedirects(r, "/", fetch_redirect_response=False)
+
+
+class SeedHistoryTests(TestCase):
+    def test_history_seeds_every_area_and_is_idempotent(self):
+        from django.core.management import call_command
+        call_command("seed_demo", verbosity=0)
+        call_command("seed_history", verbosity=0)
+        for model in (m.Grn, m.Inspection, m.ProductionBatch, m.SalesOrder, m.Dispatch, m.Receipt, m.Expense, m.MaintenanceOrder,
+                      m.PurchaseBill, m.StockCount, m.Quotation, m.TallyOutbox, m.SupplierClaim):
+            self.assertTrue(model.objects.exists(), model.__name__)
+        n = m.Grn.objects.count()
+        call_command("seed_history", verbosity=0)
+        self.assertEqual(m.Grn.objects.count(), n)
+        # back-dated across the period, and genealogy intact
+        self.assertGreater((timezone.now() - m.Dispatch.objects.order_by("created").first().created).days, 30)
+        b = m.ProductionBatch.objects.first()
+        self.assertTrue(b.consumption.exists())
+
+    def test_dashboard_draws_charts_with_data(self):
+        call_command("seed_demo", verbosity=0)
+        call_command("seed_history", verbosity=0)
+        u = User.objects.create_superuser("boss", password="x-Pass-12345")
+        self.client.force_login(u)
+        r = self.client.get("/")
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "Production and dispatch")
+        self.assertGreaterEqual(r.content.decode().count('class="chart"'), 5)
+        self.assertNotContains(r, "No data yet")
+        self.assertContains(r, "Sales this month")

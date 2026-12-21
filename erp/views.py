@@ -66,7 +66,74 @@ def dashboard(request):
     ]
     alerts = [[(l.lot_no, f"/lots/{l.pk}/"), l.item.name, str(l.supplier or ""), "Pending QC"]
               for l in m.Lot.objects.filter(qc_status="quarantine").select_related("item", "supplier")[:10]]
-    return render(request, "erp/dashboard.html", {"tiles": tiles, "alerts": alerts})
+    return render(request, "erp/dashboard.html", {"tiles": tiles, "alerts": alerts, **_dashboard_charts()})
+
+
+def _dashboard_charts():
+    from datetime import timedelta
+    from django.db.models.functions import TruncDate, TruncWeek
+    from django.utils import timezone
+    from . import charts as ch
+    today = timezone.localdate()
+    out = {}
+
+    # 1. production output vs dispatch, last 30 days
+    days = [today - timedelta(days=i) for i in range(29, -1, -1)]
+    since = days[0]
+    made = {r["d"]: r["t"] for r in m.ProductionBatch.objects.filter(created__date__gte=since).annotate(d=TruncDate("created"))
+            .values("d").annotate(t=Sum("output_kg"))}
+    sent = {r["d"]: r["t"] for r in m.DispatchLine.objects.filter(dispatch__created__date__gte=since).annotate(d=TruncDate("dispatch__created"))
+            .values("d").annotate(t=Sum("qty_kg"))}
+    labels = [d.strftime("%d %b") for d in days]
+    out["c_flow"] = ch.line_chart(labels, [("Produced", [made.get(d, 0) or 0 for d in days], "#1f6f50"),
+                                           ("Dispatched", [sent.get(d, 0) or 0 for d in days], "#c8102e")], unit="kg")
+
+    # 2. invoiced vs collected, last 8 weeks
+    w0 = today - timedelta(days=today.weekday() + 49)
+    inv = {r["w"].date() if hasattr(r["w"], "date") else r["w"]: r["t"] for r in m.Dispatch.objects.filter(created__date__gte=w0)
+           .annotate(w=TruncWeek("created")).values("w").annotate(t=Sum("amount"))}
+    col = {r["w"]: r["t"] for r in m.Receipt.objects.filter(date__gte=w0).annotate(w=TruncWeek("date")).values("w").annotate(t=Sum("amount"))}
+    weeks = [w0 + timedelta(days=7 * i) for i in range(8)]
+    out["c_cash"] = ch.column_chart([w.strftime("%d %b") for w in weeks],
+                                    [("Invoiced", [inv.get(w, 0) or 0 for w in weeks], "#c8102e"),
+                                     ("Collected", [col.get(w, 0) or 0 for w in weeks], "#1f6f50")], unit="Rs")
+
+    # 3. stock mix
+    mix = {}
+    for r in m.StockLedger.objects.values("lot__origin", "lot__qc_status").annotate(t=Sum("qty_kg")):
+        mix[(r["lot__origin"], r["lot__qc_status"])] = r["t"] or 0
+    parts = [("Raw material released", mix.get(("receipt", "released"), 0), "#1f6f50"),
+             ("Raw material awaiting QC", mix.get(("receipt", "quarantine"), 0), "#e0a100"),
+             ("Finished goods released", mix.get(("production", "released"), 0), "#2f5d8a"),
+             ("Finished goods awaiting QC", mix.get(("production", "quarantine"), 0), "#7a5a9e"),
+             ("Held or rejected", sum(v for (o, st), v in mix.items() if st in ("held", "rejected")), "#c8102e")]
+    tot = sum(max(p[1], 0) for p in parts)
+    out["c_stock"] = ch.donut([(a, max(b, 0), c) for a, b, c in parts], unit="kg", centre=f"{tot/1000:,.0f} t")
+
+    # 4. suppliers by quantity received, last 60 days
+    sup = m.Grn.objects.filter(created__date__gte=today - timedelta(days=60)).values("lot__supplier__name").annotate(t=Sum("received_kg")).order_by("-t")[:6]
+    out["c_sup"] = ch.hbar_chart([(r["lot__supplier__name"], r["t"]) for r in sup], unit="kg", colour="#2f5d8a")
+
+    # 5. yield per batch (last 24) vs target band
+    bs = list(m.ProductionBatch.objects.exclude(input_kg=0).order_by("-pk")[:24])[::-1]
+    out["c_yield"] = ch.line_chart([b.batch_no[-4:] for b in bs], [("Yield", [float(b.yield_pct) for b in bs], "#1f6f50")], unit="%", band=(90, 96), area=False, ymin=80, ymax=100)
+
+    # 6. receivables by customer
+    rec = sorted(((c.name, svc.customer_outstanding(c)) for c in m.Party.objects.filter(kind="customer")), key=lambda x: -x[1])
+    out["c_recv"] = ch.hbar_chart([(n, v) for n, v in rec if v > 0], unit="Rs", colour="#c8102e")
+
+    # headline KPIs
+    month = today.replace(day=1)
+    sales_m = m.Dispatch.objects.filter(created__date__gte=month).aggregate(t=Sum("amount"))["t"] or 0
+    coll_m = m.Receipt.objects.filter(date__gte=month).aggregate(t=Sum("amount"))["t"] or 0
+    kg_m = m.DispatchLine.objects.filter(dispatch__created__date__gte=month).aggregate(t=Sum("qty_kg"))["t"] or 0
+    ins = m.Inspection.objects.filter(at__date__gte=today - timedelta(days=60))
+    pass_rate = (ins.filter(decision="release").count() * 100 / ins.count()) if ins.count() else 0
+    avg_yield = (sum(float(b.yield_pct) for b in bs) / len(bs)) if bs else 0
+    out["kpis"] = [("Sales this month", f"Rs {float(sales_m)/1e5:,.1f} L"), ("Collected this month", f"Rs {float(coll_m)/1e5:,.1f} L"),
+                   ("Dispatched this month", f"{float(kg_m)/1000:,.1f} t"), ("QC first-pass rate (60 d)", f"{pass_rate:.0f}%"),
+                   ("Average batch yield", f"{avg_yield:.1f}%")]
+    return out
 
 
 # ---------------------------------------------------------------- inbound
