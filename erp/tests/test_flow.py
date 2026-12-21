@@ -792,3 +792,104 @@ class NewScreenTests(FlowBase):
         self.client.login(username="stores", password="Test-pass-123")
         self.assertEqual(self.client.get("/supplier-returns/").status_code, 200)
         self.assertEqual(self.client.get("/quotations/").status_code, 403)
+
+
+class DemoScriptTest(TestCase):
+    """Follows docs/DEMO_SCRIPT.md step by step with its exact inputs; the numbers quoted there are asserted here."""
+
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_demo", password="Test-pass-123", verbosity=0)
+        rn = m.Item.objects.get(code="FG-RN")
+        rn.gst_rate_pct, rn.hsn, rn.list_price_per_kg = D("5"), "2309", D("30")
+        rn.save()
+        cust = m.Party.objects.get(name="Hindustan Feeds")
+        cust.state_code, cust.credit_limit = "27", D("1000000")
+        cust.save()
+
+    def go(self, user):
+        self.client.login(username=user, password="Test-pass-123")
+
+    def test_demo_script(self):
+        sup, bis = m.Party.objects.get(name="Parle Products"), m.Item.objects.get(code="RM-BIS")
+        quar, line, fgw = (m.Location.objects.get(code=c) for c in ("QUAR", "LINE1", "FGW"))
+        rn, cust = m.Item.objects.get(code="FG-RN"), m.Party.objects.get(name="Hindustan Feeds")
+
+        # 1. Gate and weighbridge
+        self.go("security")
+        r = self.client.post("/receive/", {"supplier": sup.pk, "item": bis.pk, "vehicle_reg": "MH42AB1204", "driver": "Ramesh",
+                                           "gross_kg": "18500", "tare_kg": "6200", "location": quar.pk}, follow=True)
+        self.assertContains(r, "LOT-00001")
+        self.assertContains(r, "(12300 kg)")
+        lot = m.Lot.objects.get(lot_no="LOT-00001")
+        self.assertEqual(lot.qc_status, "quarantine")
+
+        # 2. QC blocks a failing lot, then releases a passing one
+        self.go("qc")
+        r = self.client.post(f"/qc/{lot.pk}/", {"p_moisture": "11.5", "p_sand_silica": "1.2", "p_aflatoxin": "25", "decision": "release"}, follow=True)
+        self.assertContains(r, "Cannot release")
+        lot.refresh_from_db()
+        self.assertEqual(lot.qc_status, "quarantine")
+        self.client.post(f"/qc/{lot.pk}/", {"p_moisture": "11.5", "p_sand_silica": "1.2", "p_aflatoxin": "12", "decision": "release"})
+        lot.refresh_from_db()
+        self.assertEqual(lot.qc_status, "released")
+
+        # 3. Production
+        self.go("production")
+        self.client.post("/production/", {"recipe": m.Recipe.objects.get(product=rn).pk, "target_kg": "10000"})
+        order = m.ProductionOrder.objects.get()
+        fs = {"form-TOTAL_FORMS": "4", "form-INITIAL_FORMS": "0", "form-MIN_NUM_FORMS": "0", "form-MAX_NUM_FORMS": "1000", "form-0-lot": lot.pk, "form-0-qty_kg": "10000"}
+        r = self.client.post("/batches/new/", {"order": order.pk, "output_kg": "9600", "reject_kg": "0", "location": line.pk, **fs}, follow=True)
+        self.assertContains(r, "BAT-00001")
+        self.assertContains(r, "240 bags")
+        self.assertContains(r, "yield 96.0%")
+        batch = m.ProductionBatch.objects.get()
+        self.assertFalse(batch.variance_flag)
+
+        # 4. Finished batch release
+        self.go("qc")
+        self.client.post(f"/qc/{batch.output_lot_id}/", {"p_fat": "8.4", "p_protein": "10.2", "p_fibre": "10", "p_moisture": "10.5", "p_sand_silica": "1", "p_aflatoxin": "3", "decision": "release"})
+        batch.output_lot.refresh_from_db()
+        self.assertEqual(batch.output_lot.qc_status, "released")
+
+        # 5. Sales order
+        self.go("sales")
+        self.client.post("/sales/", {"customer": cust.pk, "item": rn.pk, "qty_kg": "4000", "rate_per_kg": "25"})
+        so = m.SalesOrder.objects.get()
+        self.assertEqual(so.status, "open")
+
+        # 6. Dispatch: wrong weight is refused, right weight succeeds
+        self.go("dispatch")
+        fg = batch.output_lot
+        base = {"so": so.pk, "vehicle_reg": "MH12XY3456", "driver": "Suresh", "tare_kg": "7000", "location": fgw.pk,
+                "form-TOTAL_FORMS": "3", "form-INITIAL_FORMS": "0", "form-MIN_NUM_FORMS": "0", "form-MAX_NUM_FORMS": "1000", "form-0-lot": fg.pk, "form-0-bags": "100"}
+        r = self.client.post("/dispatch/new/", {**base, "gross_kg": "10500"}, follow=True)
+        self.assertContains(r, "differs from loaded")
+        self.assertEqual(m.Dispatch.objects.count(), 0)
+        r = self.client.post("/dispatch/new/", {**base, "gross_kg": "11000"}, follow=True)
+        self.assertContains(r, "INV-00001")
+        dc = m.Dispatch.objects.get()
+        self.assertEqual((dc.taxable_value, dc.cgst, dc.sgst, dc.igst, dc.amount), (D("100000.00"), D("2500.00"), D("2500.00"), D("0.00"), D("105000.00")))
+        r = self.client.get(f"/dispatches/{dc.pk}/invoice/")
+        self.assertContains(r, "105,000.00")
+
+        # 7. Traceability
+        self.go("qc")
+        r = self.client.get("/trace/?code=BAT-00001")
+        for text in ("Parle Products", "MH42AB1204", "Hindustan Feeds"):
+            self.assertContains(r, text)
+
+        # 8. Finance: Tally queue and batch cost
+        self.go("finance")
+        self.assertContains(self.client.get("/tally/"), "INV-00001")
+        c = svc.batch_cost(batch)
+        self.assertEqual((c["material"], c["packaging"], c["conversion"], c["total"], c["per_kg"], c["per_mt"]),
+                         (D("20000.00"), D("1440.00"), D("33600.00"), D("55040.00"), D("5.73"), D("5730.00")))
+        self.assertContains(self.client.get("/costing/"), "5.73")
+
+        # 9. Recall (optional segment)
+        self.go("qc")
+        r = self.client.post("/recall/", {"batch": batch.pk, "reason": "Demo: suspected contamination"}, follow=True)
+        self.assertContains(r, "1 dispatch(es) affected")
+        fg.refresh_from_db()
+        self.assertEqual(fg.qc_status, "held")

@@ -54,7 +54,7 @@ Before first use, in `/admin/`: confirm locations, items, supplier approvals, QC
 python manage.py test
 ```
 
-68 tests cover gate rules, QC gates, genealogy, yield variance, dispatch weight checks, rollback on failure, recall, role restrictions, the audit trail, the Tally agent API and credit holds, receipts, costing arithmetic, stock counts, and a full workflow driven through the HTML forms.
+69 tests cover gate rules, QC gates, genealogy, yield variance, dispatch weight checks, rollback on failure, recall, role restrictions, the audit trail, the Tally agent API and credit holds, receipts, costing arithmetic, stock counts, and a full workflow driven through the HTML forms.
 
 ## Configuration
 
@@ -103,7 +103,7 @@ Notes
 config/          Django project settings and URLs
 erp/             The application: models, services (business rules), views, forms, templates, tests
 tally_agent/     Outbound-only Tally connector
-docs/            Pilot guide and staff quick reference, architecture and plan, discovery questionnaire, 107-screen spec, reference SQL schema
+docs/            Management demo script, pilot guide and staff quick reference, architecture and plan, discovery questionnaire, 107-screen spec, reference SQL schema
 prototype/       Early clickable HTML prototype
 ```
 
@@ -114,4 +114,4 @@ Business rules live in `erp/services.py`; model `save()` methods add a second la
 - Single-currency, single-company, single-plant defaults; GST rates are not preset: set each item's GST % and HSN, each customer's GST state code, and the company GSTIN/state in Admin (Items, Parties, Cost settings) as advised by the company's accountant; e-invoice (IRN) and e-way bill generation are not implemented. Purchase-side GST/input credit is handled in Tally. Customer outstanding is an operational figure (dispatch invoices minus recorded receipts); Tally remains the book of record. Costing rates (item standard cost, conversion cost, bag cost) are placeholders to be set in Admin.
 - Stock ledger immutability is enforced at the model layer; add database-level permissions in production.
 - Approval workflows are limited to role checks; value-band approvals are not yet built.
-- Not load tested. The 68 tests pass on both SQLite and PostgreSQL 16.
+- Not load tested. The 69 tests pass on both SQLite and PostgreSQL 16.
