@@ -24,10 +24,10 @@ button,.btn{background:var(--red);color:#fff;border:0;border-radius:5px;padding:
 <nav><h1>Taheri <span>ERP</span></h1>
 {% if user.is_authenticated %}
 <a href="{% url 'dashboard' %}">Dashboard</a>
-<small>Purchasing</small><a href="{% url 'purchase' %}">Purchase orders</a><a href="{% url 'claims' %}">Supplier claims</a><a href="{% url 'bills' %}">Bill verification</a>
+<small>Purchasing</small><a href="{% url 'purchase' %}">Purchase orders</a><a href="{% url 'claims' %}">Supplier claims</a><a href="{% url 'bills' %}">Bill verification</a><a href="{% url 'supplier_returns' %}">Rejected material</a>
 <small>Inbound</small><a href="{% url 'receive' %}">Gate and weighbridge</a><a href="{% url 'lots' %}">Lots</a><a href="{% url 'qc_queue' %}">QC queue</a>
 <small>Production</small><a href="{% url 'production' %}">Orders</a><a href="{% url 'batch_new' %}">New batch</a><a href="{% url 'batches' %}">Batches</a>
-<small>Sales</small><a href="{% url 'sales' %}">Sales orders</a><a href="{% url 'dispatch_new' %}">Dispatch</a><a href="{% url 'dispatches' %}">Dispatch history</a>
+<small>Sales</small><a href="{% url 'quotations' %}">Quotations</a><a href="{% url 'sales' %}">Sales orders</a><a href="{% url 'dispatch_new' %}">Dispatch</a><a href="{% url 'dispatches' %}">Dispatch history</a><a href="{% url 'returns' %}">Customer returns</a>
 <small>Plant</small><a href="{% url 'maintenance' %}">Maintenance</a>
 <small>Finance</small><a href="{% url 'credit' %}">Credit control</a><a href="{% url 'receipts' %}">Receipts</a><a href="{% url 'costing' %}">Batch costing</a><a href="{% url 'expenses' %}">Expenses</a>
 <small>Control</small><a href="{% url 'stock' %}">Stock</a><a href="{% url 'counts' %}">Stock counts</a><a href="{% url 'trace' %}">Traceability</a><a href="{% url 'recall' %}">Recall</a><a href="{% url 'tally' %}">Tally sync</a><a href="{% url 'reports' %}">Reports</a><a href="{% url 'audit' %}">Audit trail</a>

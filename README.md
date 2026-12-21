@@ -20,13 +20,16 @@ Manufacturing ERP for Taheri Enterprises (cattle feed from industrial food by-pr
 | Reports | Report centre with CSV export and date filters: supplier quality, production yield, sales and outstanding, stock ageing, and a sustainability report (food waste turned into feed, from recorded weights only) |
 | GST invoicing | Per-item GST rate and HSN; CGST+SGST (same state) or IGST (different state) from state codes; half-up rounding; printable tax invoice; taxable value, taxes and total sent to Tally; credit exposure uses the GST-inclusive total. A missing customer state code or item HSN blocks the invoice instead of guessing |
 | Maintenance | Asset register, breakdown logging and closure with downtime hours, MTTR, preventive schedules with overdue tracking |
+| Quotations | Quotes checked against list price and a maximum discount; deeper discounts need approval by someone other than the creator; expiry; approved quotes convert to sales orders (with the credit check) |
+| Customer returns | Return registered against the original dispatch (cannot exceed dispatched kg); QC decides restock, dispose or replace; only restock adds stock back (and never from a held or recalled lot); credit note with GST reduces the customer's outstanding and is queued for Tally |
+| Supplier returns | Return or dispose of rejected or held material, reducing stock |
 | Credit control | Orders that would push a customer past their credit limit (outstanding + open orders + this order) go on credit hold; dispatch is blocked until Finance releases with a reason. Receipts reduce outstanding (manual entry, or import API, idempotent by reference) |
 | Costing | Provisional batch cost: material (PO rate, else item standard cost) + bags + conversion cost, cost per kg and per MT, margin vs average order rate |
 | Expenses | Capture by head and cost centre with totals |
 | Stock counts | Frozen book quantities, count entry, variance approval by a different user, adjustments posted to the ledger |
 | Controls | Role-based access (10 roles), audit trail, Django admin for masters, POs, recipes, specs |
 
-Not yet built (see `docs/Taheri_ERP_Screen_Spec.xlsx` for the full 107-screen scope): quotations, supplier returns, e-invoice/e-way bill generation, label printing, automated weighbridge reading, and the agent-side reader that pulls receipts and balances out of Tally (the ERP side, `/api/tally/receipts/`, is ready).
+Not yet built (see `docs/Taheri_ERP_Screen_Spec.xlsx` for the full 107-screen scope): e-invoice/e-way bill generation, label printing, automated weighbridge reading, and the agent-side reader that pulls receipts and balances out of Tally (the ERP side, `/api/tally/receipts/`, is ready).
 
 ## Run it
 
@@ -51,7 +54,7 @@ Before first use, in `/admin/`: confirm locations, items, supplier approvals, QC
 python manage.py test
 ```
 
-56 tests cover gate rules, QC gates, genealogy, yield variance, dispatch weight checks, rollback on failure, recall, role restrictions, the audit trail, the Tally agent API and credit holds, receipts, costing arithmetic, stock counts, and a full workflow driven through the HTML forms.
+68 tests cover gate rules, QC gates, genealogy, yield variance, dispatch weight checks, rollback on failure, recall, role restrictions, the audit trail, the Tally agent API and credit holds, receipts, costing arithmetic, stock counts, and a full workflow driven through the HTML forms.
 
 ## Configuration
 
@@ -100,7 +103,7 @@ Notes
 config/          Django project settings and URLs
 erp/             The application: models, services (business rules), views, forms, templates, tests
 tally_agent/     Outbound-only Tally connector
-docs/            Architecture and plan, discovery questionnaire, 107-screen spec, reference SQL schema
+docs/            Pilot guide and staff quick reference, architecture and plan, discovery questionnaire, 107-screen spec, reference SQL schema
 prototype/       Early clickable HTML prototype
 ```
 
@@ -111,4 +114,4 @@ Business rules live in `erp/services.py`; model `save()` methods add a second la
 - Single-currency, single-company, single-plant defaults; GST rates are not preset: set each item's GST % and HSN, each customer's GST state code, and the company GSTIN/state in Admin (Items, Parties, Cost settings) as advised by the company's accountant; e-invoice (IRN) and e-way bill generation are not implemented. Purchase-side GST/input credit is handled in Tally. Customer outstanding is an operational figure (dispatch invoices minus recorded receipts); Tally remains the book of record. Costing rates (item standard cost, conversion cost, bag cost) are placeholders to be set in Admin.
 - Stock ledger immutability is enforced at the model layer; add database-level permissions in production.
 - Approval workflows are limited to role checks; value-band approvals are not yet built.
-- Not load tested. The 56 tests pass on both SQLite and PostgreSQL 16.
+- Not load tested. The 68 tests pass on both SQLite and PostgreSQL 16.

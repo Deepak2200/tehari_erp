@@ -52,6 +52,22 @@ def sales_voucher_xml(p):
 {tax_entries(p)}</VOUCHER></TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>"""
 
 
+def credit_note_xml(p):
+    """Credit note: mirror image of the sales voucher (customer credited, sales and tax ledgers debited)."""
+    date = p["date"].replace("-", "")
+    amt = escape(p["amount"])
+    tax = "".join(f"<ALLLEDGERENTRIES.LIST><LEDGERNAME>{escape(l)}</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><AMOUNT>-{escape(p[k])}</AMOUNT></ALLLEDGERENTRIES.LIST>\n"
+                  for k, l in TAX_LEDGERS.items() if float(p.get(k, 0) or 0) > 0)
+    return f"""<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA>
+<REQUESTDESC><REPORTNAME>Vouchers</REPORTNAME><STATICVARIABLES><SVCURRENTCOMPANY>{escape(COMPANY)}</SVCURRENTCOMPANY></STATICVARIABLES></REQUESTDESC>
+<REQUESTDATA><TALLYMESSAGE xmlns:UDF="TallyUDF"><VOUCHER VCHTYPE="Credit Note" ACTION="Create">
+<DATE>{date}</DATE><VOUCHERNUMBER>{escape(p['note_no'])}</VOUCHERNUMBER><NARRATION>{escape(p['narration'])}</NARRATION>
+<PARTYLEDGERNAME>{escape(p['customer_ledger'])}</PARTYLEDGERNAME>
+<ALLLEDGERENTRIES.LIST><LEDGERNAME>{escape(p['customer_ledger'])}</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>{amt}</AMOUNT></ALLLEDGERENTRIES.LIST>
+<ALLLEDGERENTRIES.LIST><LEDGERNAME>{escape(SALES_LEDGER)}</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><AMOUNT>-{escape(p['taxable'])}</AMOUNT></ALLLEDGERENTRIES.LIST>
+{tax}</VOUCHER></TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>"""
+
+
 def purchase_voucher_xml(p):
     date = p["date"].replace("-", "")
     amt = escape(p["amount"])
@@ -74,7 +90,7 @@ def post_to_tally(xml):
 def run_once():
     for v in erp("/api/tally/pending/")["vouchers"]:
         try:
-            builders = {"Sales": (sales_voucher_xml, "invoice_no"), "Purchase": (purchase_voucher_xml, "bill_no")}
+            builders = {"Sales": (sales_voucher_xml, "invoice_no"), "Purchase": (purchase_voucher_xml, "bill_no"), "Credit Note": (credit_note_xml, "note_no")}
             if v["type"] not in builders:
                 raise ValueError(f"Unsupported voucher type {v['type']}")
             build, ref_key = builders[v["type"]]

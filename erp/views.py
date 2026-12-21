@@ -823,3 +823,116 @@ def pm_complete(request, pk):
         messages.success(request, f"{p.task} recorded; next due {p.next_due}.")
         return redirect("maintenance")
     return page(request, f"Complete: {p.task}", sub=f"{p.asset}. Due {p.next_due}, every {p.every_days} days.", forms=[form], submit="Record as done")
+
+
+# ---------------------------------------------------------------- quotations
+@role_required("Sales")
+def quotations(request):
+    form = f.QuotationForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        d = form.cleaned_data
+        try:
+            q = svc.create_quotation(request.user, d["customer"], d["item"], d["qty_kg"], d["rate_per_kg"], d["valid_until"], d["note"])
+            (messages.warning if q.status == "needs_approval" else messages.success)(request, f"{q.doc_no} created: {q.get_status_display()}.")
+            return redirect("quotation_detail", pk=q.pk)
+        except ValidationError as e:
+            _err(request, e)
+    rows = [[(q.doc_no, f"/quotations/{q.pk}/"), str(q.customer), q.item.name, f"{q.qty_kg:,.0f}", f"{q.rate_per_kg}", str(q.valid_until), q.get_status_display()]
+            for q in m.Quotation.objects.select_related("customer", "item").order_by("-id")[:40]]
+    return page(request, "Quotations", sub="A quote more than the allowed discount below list price needs approval from someone other than its creator.",
+                forms=[form], submit="Create quotation",
+                sections=[{"title": "Quotations", "headers": ["Quote", "Customer", "Item", "Kg", "Rate/kg", "Valid until", "Status"], "rows": rows}])
+
+
+@role_required("Sales")
+def quotation_detail(request, pk):
+    q = get_object_or_404(m.Quotation.objects.select_related("customer", "item", "so", "created_by", "approved_by"), pk=pk)
+    if request.method == "POST":
+        try:
+            if "convert" in request.POST:
+                so = svc.convert_quotation(request.user, q)
+                messages.success(request, f"Converted to {so.doc_no}" + (" (on credit hold)." if so.status == "credit_hold" else "."))
+            elif _is_mgr(request.user):
+                svc.decide_quotation(request.user, q, "approve" in request.POST)
+                messages.success(request, "Decision recorded.")
+            else:
+                raise ValidationError("Only Management can approve discounted quotations.")
+            return redirect("quotation_detail", pk=pk)
+        except ValidationError as e:
+            _err(request, e)
+    info = [["Customer", str(q.customer)], ["Item", q.item.name], ["Quantity", f"{q.qty_kg} kg"], ["Rate", f"{q.rate_per_kg} per kg (list {q.item.list_price_per_kg})"],
+            ["Valid until", str(q.valid_until)], ["Status", q.get_status_display()], ["Created by", str(q.created_by or "")], ["Approved by", str(q.approved_by or "")],
+            ["Order", q.so.doc_no if q.so else ""]]
+    buttons = []
+    if q.status == "needs_approval" and _is_mgr(request.user):
+        buttons = [("approve", "Approve"), ("reject", "Reject")]
+    elif q.status == "approved":
+        buttons = [("convert", "Convert to sales order")]
+    return page(request, q.doc_no, buttons=buttons, sections=[{"title": "", "headers": ["", ""], "rows": info}])
+
+
+# ---------------------------------------------------------------- customer returns and credit notes
+@role_required("Sales", "Dispatch", "QC", "Finance")
+def returns(request):
+    form = f.ReturnForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        d = form.cleaned_data
+        try:
+            r = svc.register_return(request.user, d["dispatch"], d["lot"], d["qty_kg"], d["reason"])
+            messages.success(request, f"{r.doc_no} registered. QC must decide before anything returns to stock.")
+            return redirect("returns")
+        except ValidationError as e:
+            _err(request, e)
+    rows = [[(r.doc_no, f"/returns/{r.pk}/"), r.dispatch.doc_no, str(r.dispatch.so.customer), r.lot.lot_no, f"{r.qty_kg:,.0f}", r.reason[:40], r.get_status_display(), r.get_decision_display()]
+            for r in m.SalesReturn.objects.select_related("dispatch__so__customer", "lot").order_by("-id")[:40]]
+    return page(request, "Customer returns and complaints", forms=[form], submit="Register return",
+                sections=[{"title": "Returns", "headers": ["Return", "Dispatch", "Customer", "Lot", "Kg", "Reason", "Status", "QC decision"], "rows": rows}])
+
+
+@role_required("QC", "Finance", "Sales")
+def return_detail(request, pk):
+    r = get_object_or_404(m.SalesReturn.objects.select_related("dispatch__so__customer", "lot"), pk=pk)
+    info = [["Dispatch / invoice", f"{r.dispatch.doc_no} / {r.dispatch.invoice_no}"], ["Customer", str(r.dispatch.so.customer)], ["Lot", f"{r.lot.lot_no} ({r.lot.qc_status})"],
+            ["Quantity", f"{r.qty_kg} kg"], ["Reason", r.reason], ["Status", r.get_status_display()], ["QC decision", f"{r.get_decision_display()}. {r.decision_note}"]]
+    sections = [{"title": "", "headers": ["", ""], "rows": info}]
+    if hasattr(r, "creditnote"):
+        cn = r.creditnote
+        sections.append({"title": f"Credit note {cn.doc_no}", "headers": ["Taxable", "CGST", "SGST", "IGST", "Total"], "rows": [[f"{cn.taxable_value:,.2f}", f"{cn.cgst:,.2f}", f"{cn.sgst:,.2f}", f"{cn.igst:,.2f}", f"{cn.amount:,.2f}"]]})
+    is_qc, is_fin = _is_mgr(request.user, "QC"), _is_mgr(request.user, "Finance")
+    if r.status == "registered" and is_qc:
+        form = f.ReturnDecisionForm(request.POST or None)
+        if request.method == "POST" and form.is_valid():
+            d = form.cleaned_data
+            try:
+                svc.decide_return(request.user, r, d["decision"], d["note"], d["location"])
+                messages.success(request, "QC decision recorded.")
+                return redirect("return_detail", pk=pk)
+            except ValidationError as e:
+                _err(request, e)
+        return page(request, r.doc_no, sub="QC decision: nothing returns to stock unless you choose restock.", forms=[form], submit="Record decision", sections=sections)
+    if r.status == "decided" and r.decision != "replace" and is_fin:
+        if request.method == "POST":
+            try:
+                cn = svc.issue_credit_note(request.user, r)
+                messages.success(request, f"Credit note {cn.doc_no} for {cn.amount:,.2f} issued and queued for Tally.")
+                return redirect("return_detail", pk=pk)
+            except ValidationError as e:
+                _err(request, e)
+        return page(request, r.doc_no, buttons=[("issue", "Issue credit note")], sections=sections)
+    return page(request, r.doc_no, sections=sections)
+
+
+@role_required("Stores", "QC", "Purchase")
+def supplier_returns(request):
+    form = f.SupplierReturnForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        d = form.cleaned_data
+        try:
+            svc.return_rejected_material(request.user, d["lot"], d["qty_kg"], d["mode"], d["note"], d["location"])
+            messages.success(request, "Recorded; stock reduced.")
+            return redirect("supplier_returns")
+        except ValidationError as e:
+            _err(request, e)
+    rows = [[str(x.created.date()), x.lot.lot_no, str(x.lot.supplier), f"{x.qty_kg:,.0f}", x.get_mode_display(), x.note] for x in m.SupplierReturn.objects.select_related("lot__supplier").order_by("-id")[:30]]
+    return page(request, "Return or dispose of rejected material", sub="Only rejected or held supplier lots. Raise a claim separately if money is to be recovered.",
+                forms=[form], submit="Record", sections=[{"title": "History", "headers": ["Date", "Lot", "Supplier", "Kg", "Mode", "Note"], "rows": rows}])

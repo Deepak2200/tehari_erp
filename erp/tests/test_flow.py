@@ -632,3 +632,163 @@ class MaintenanceTests(FlowBase):
         self.client.login(username="production", password="Test-pass-123")
         self.assertEqual(self.client.get("/maintenance/").status_code, 200)         # production can log faults
         self.assertEqual(self.client.get(f"/maintenance/{o.pk}/").status_code, 403)  # but not close them
+
+
+class QuotationTests(FlowBase):
+    def setUp(self):
+        from datetime import date, timedelta
+        self.rn = m.Item.objects.get(code="FG-RN")
+        self.rn.list_price_per_kg = D("30")
+        self.rn.save()
+        self.sales = User.objects.get(username="sales")
+        self.valid = date.today() + timedelta(days=7)
+
+    def quote(self, rate):
+        return svc.create_quotation(self.sales, self.cust, self.rn, 1000, rate, self.valid)
+
+    def test_discount_policy(self):
+        self.assertEqual(self.quote(29).status, "approved")          # 3.3% below list: within the 5% allowance
+        self.assertEqual(self.quote(28.5).status, "approved")        # exactly 5% below
+        self.assertEqual(self.quote(27).status, "needs_approval")    # 10% below
+
+    def test_approval_four_eyes_and_conversion(self):
+        q = self.quote(27)
+        with self.assertRaises(ValidationError):
+            svc.convert_quotation(self.sales, q)                     # not approved yet
+        with self.assertRaises(ValidationError):
+            svc.decide_quotation(self.sales, q, True)                # creator cannot approve
+        svc.decide_quotation(self.user, q, True)
+        so = svc.convert_quotation(self.sales, q)
+        q.refresh_from_db()
+        self.assertEqual((q.status, q.so, so.customer_po), ("converted", so, q.doc_no))
+        with self.assertRaises(ValidationError):
+            svc.convert_quotation(self.sales, q)                     # only once
+
+    def test_expired_quote_cannot_convert_and_past_date_rejected(self):
+        from datetime import date, timedelta
+        with self.assertRaises(ValidationError):
+            svc.create_quotation(self.sales, self.cust, self.rn, 100, 30, date.today() - timedelta(days=1))
+        q = self.quote(30)
+        q.valid_until = date.today() - timedelta(days=1)
+        q.save()
+        with self.assertRaises(ValidationError):
+            svc.convert_quotation(self.sales, q)
+
+    def test_rejected_quote_cannot_convert(self):
+        q = self.quote(20)
+        svc.decide_quotation(self.user, q, False)
+        with self.assertRaises(ValidationError):
+            svc.convert_quotation(self.sales, q)
+
+
+class ReturnTests(FlowBase):
+    def setUp(self):
+        rn = m.Item.objects.get(code="FG-RN")
+        rn.gst_rate_pct, rn.hsn = D("5"), "2309"
+        rn.save()
+        self.cust.state_code = "27"
+        self.cust.save()
+        lot = self.released_lot()
+        self.batch = self.make_batch(lot)
+        self.fg = self.batch.output_lot
+        svc.record_inspection(self.user, self.fg, GOOD_RN, "release")
+        so = svc.create_sales_order(self.user, self.cust, rn, 4000, 25)
+        self.dc = svc.dispatch_goods(self.user, so, [(self.fg, 100)], vehicle_reg="V", driver="", tare_kg=7000, gross_kg=11000, location=self.fgw)
+        self.sales = User.objects.get(username="sales")
+        self.qc = User.objects.get(username="qc")
+
+    def test_register_limits(self):
+        with self.assertRaises(ValidationError):
+            svc.register_return(self.sales, self.dc, self.fg, 4001, "bad")      # more than dispatched
+        with self.assertRaises(ValidationError):
+            svc.register_return(self.sales, self.dc, self.fg, 100, " ")         # reason needed
+        svc.register_return(self.sales, self.dc, self.fg, 1000, "Caking")
+        with self.assertRaises(ValidationError):
+            svc.register_return(self.sales, self.dc, self.fg, 3500, "again")    # only 3,000 left to return
+
+    def test_nothing_returns_to_stock_before_qc_and_restock_adds_back(self):
+        before = svc.stock_on_hand(self.fg)
+        r = svc.register_return(self.sales, self.dc, self.fg, 400, "Wrong product")
+        self.assertEqual(svc.stock_on_hand(self.fg), before)
+        with self.assertRaises(ValidationError):
+            svc.decide_return(self.qc, r, "restock", "", None)                  # location required
+        svc.decide_return(self.qc, r, "restock", "Sealed bags, fit", self.fgw)
+        self.assertEqual(svc.stock_on_hand(self.fg), before + D("400"))
+        with self.assertRaises(ValidationError):
+            svc.decide_return(self.qc, r, "dispose", "x")                       # decided once only
+
+    def test_dispose_does_not_touch_stock_and_needs_note(self):
+        before = svc.stock_on_hand(self.fg)
+        r = svc.register_return(self.sales, self.dc, self.fg, 400, "Mould")
+        with self.assertRaises(ValidationError):
+            svc.decide_return(self.qc, r, "dispose", "")
+        svc.decide_return(self.qc, r, "dispose", "Mouldy, destroyed")
+        self.assertEqual(svc.stock_on_hand(self.fg), before)
+
+    def test_held_lot_cannot_be_restocked(self):
+        r = svc.register_return(self.sales, self.dc, self.fg, 400, "Complaint")
+        svc.recall_batch(self.qc, self.batch, "contamination suspected")
+        with self.assertRaises(ValidationError):
+            svc.decide_return(self.qc, r, "restock", "", self.fgw)
+
+    def test_credit_note_amount_gst_and_outstanding(self):
+        self.assertEqual(svc.customer_outstanding(self.cust), D("105000.00"))
+        r = svc.register_return(self.sales, self.dc, self.fg, 400, "Caking")    # 400 kg x 25 = 10,000 taxable
+        with self.assertRaises(ValidationError):
+            svc.issue_credit_note(self.user, r)                                 # QC must decide first
+        svc.decide_return(self.qc, r, "dispose", "Caked")
+        cn = svc.issue_credit_note(self.user, r)
+        self.assertEqual((cn.taxable_value, cn.cgst, cn.sgst, cn.igst, cn.amount), (D("10000.00"), D("250.00"), D("250.00"), D("0.00"), D("10500.00")))
+        self.assertEqual(svc.customer_outstanding(self.cust), D("94500.00"))
+        self.assertTrue(m.TallyOutbox.objects.filter(voucher_type="Credit Note", erp_doc_id=cn.pk).exists())
+        with self.assertRaises(ValidationError):
+            svc.issue_credit_note(self.user, r)                                 # only once
+
+    def test_replace_closes_without_credit(self):
+        r = svc.register_return(self.sales, self.dc, self.fg, 400, "Short weight")
+        svc.decide_return(self.qc, r, "replace", "Send replacement bags")
+        r.refresh_from_db()
+        self.assertEqual(r.status, "closed")
+        with self.assertRaises(ValidationError):
+            svc.issue_credit_note(self.user, r)
+
+
+class SupplierReturnTests(FlowBase):
+    def test_only_rejected_lots_and_quantity_limits(self):
+        lot = self.receive().lot
+        with self.assertRaises(ValidationError):
+            svc.return_rejected_material(self.user, lot, 100, "return", "", self.quar)   # still in quarantine, not rejected
+        svc.record_inspection(self.user, lot, {**GOOD_RM, "aflatoxin": "50"}, "reject", reason="aflatoxin")
+        with self.assertRaises(ValidationError):
+            svc.return_rejected_material(self.user, lot, 99999, "return", "", self.quar)
+        svc.return_rejected_material(self.user, lot, 12300, "return", "Sent back on MH12", self.quar)
+        self.assertEqual(svc.stock_on_hand(lot), D("0"))
+        self.assertEqual(m.SupplierReturn.objects.count(), 1)
+
+
+class NewScreenTests(FlowBase):
+    def test_pages_and_form_flow(self):
+        from datetime import date, timedelta
+        rn = m.Item.objects.get(code="FG-RN")
+        rn.list_price_per_kg = D("30")
+        rn.save()
+        self.client.login(username="sales", password="Test-pass-123")
+        for name in ["quotations", "returns"]:
+            self.assertEqual(self.client.get(reverse(name)).status_code, 200, name)
+        r = self.client.post("/quotations/", {"customer": self.cust.pk, "item": rn.pk, "qty_kg": "500", "rate_per_kg": "20",
+                                              "valid_until": (date.today() + timedelta(days=5)).isoformat()}, follow=True)
+        q = m.Quotation.objects.get()
+        self.assertEqual(q.status, "needs_approval")
+        self.client.post(f"/quotations/{q.pk}/", {"approve": "1"})              # sales user is not Management
+        q.refresh_from_db()
+        self.assertEqual(q.status, "needs_approval")
+        self.client.login(username="management", password="Test-pass-123")
+        self.client.post(f"/quotations/{q.pk}/", {"approve": "1"})
+        q.refresh_from_db()
+        self.assertEqual(q.status, "approved")
+        self.client.login(username="sales", password="Test-pass-123")
+        self.client.post(f"/quotations/{q.pk}/", {"convert": "1"})
+        self.assertEqual(m.SalesOrder.objects.count(), 1)
+        self.client.login(username="stores", password="Test-pass-123")
+        self.assertEqual(self.client.get("/supplier-returns/").status_code, 200)
+        self.assertEqual(self.client.get("/quotations/").status_code, 403)

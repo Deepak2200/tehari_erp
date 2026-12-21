@@ -157,3 +157,33 @@ class CloseMaintenanceForm(forms.Form):
     technician = forms.CharField(max_length=80, required=False)
     spares_note = forms.CharField(max_length=200, required=False, label="Spares used")
     cost = forms.DecimalField(min_value=Decimal("0"), decimal_places=2, required=False, initial=0, label="Repair cost")
+
+
+class QuotationForm(forms.Form):
+    customer = forms.ModelChoiceField(m.Party.objects.filter(kind="customer", active=True))
+    item = forms.ModelChoiceField(m.Item.objects.filter(item_type="finished"))
+    qty_kg = forms.DecimalField(min_value=Decimal("0.001"), decimal_places=3)
+    rate_per_kg = forms.DecimalField(min_value=Decimal("0.01"), decimal_places=2)
+    valid_until = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}))
+    note = forms.CharField(max_length=250, required=False)
+
+
+class ReturnForm(forms.Form):
+    dispatch = forms.ModelChoiceField(m.Dispatch.objects.order_by("-id"))
+    lot = forms.ModelChoiceField(m.Lot.objects.filter(origin="production").order_by("-id"), label="Finished lot")
+    qty_kg = forms.DecimalField(min_value=Decimal("0.001"), decimal_places=3, label="Returned quantity (kg)")
+    reason = forms.CharField(max_length=250, label="Reason / complaint")
+
+
+class ReturnDecisionForm(forms.Form):
+    decision = forms.ChoiceField(choices=m.SalesReturn.DECISIONS)
+    location = forms.ModelChoiceField(m.Location.objects.filter(kind__in=["fg", "warehouse"]), required=False, label="Restock into (if restocking)")
+    note = forms.CharField(max_length=250, required=False)
+
+
+class SupplierReturnForm(forms.Form):
+    lot = forms.ModelChoiceField(m.Lot.objects.filter(origin="receipt", qc_status__in=["rejected", "held"]).order_by("-id"))
+    qty_kg = forms.DecimalField(min_value=Decimal("0.001"), decimal_places=3)
+    mode = forms.ChoiceField(choices=m.SupplierReturn._meta.get_field("mode").choices)
+    location = forms.ModelChoiceField(m.Location.objects.exclude(kind="line"), label="Stock location it is removed from")
+    note = forms.CharField(max_length=250, required=False)

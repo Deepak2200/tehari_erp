@@ -61,6 +61,7 @@ class Item(models.Model):
     item_type = models.CharField(max_length=10, choices=TYPES)
     hsn = models.CharField(max_length=10, blank=True)
     gst_rate_pct = models.DecimalField(max_digits=5, decimal_places=2, default=0, help_text="GST % charged on sales of this item; set as advised by the company's accountant")
+    list_price_per_kg = models.DecimalField(max_digits=10, decimal_places=2, default=0, help_text="Standard selling price; quotes below the allowed discount need approval")
     bag_kg = models.DecimalField(max_digits=8, decimal_places=3, default=Decimal("40"), help_text="Kg per bag (finished goods)")
     shelf_life_days = models.PositiveIntegerField(null=True, blank=True)
     reorder_level_kg = models.DecimalField(null=True, blank=True, **KG)
@@ -480,6 +481,7 @@ class CostSetting(models.Model):
     """Single row of costing parameters used for provisional batch cost."""
     conversion_cost_per_kg = models.DecimalField(max_digits=8, decimal_places=2, default=0, help_text="Power + labour + allocated overhead per kg of output")
     bag_cost = models.DecimalField(max_digits=8, decimal_places=2, default=0, help_text="Packaging cost per finished bag")
+    max_discount_pct = models.DecimalField(max_digits=5, decimal_places=2, default=5, help_text="Quotes below list price by more than this % need approval")
     company_gstin = models.CharField(max_length=15, blank=True)
     company_state_code = models.CharField(max_length=2, default="27", help_text="Seller's GST state code (27 = Maharashtra)")
     company_name = models.CharField(max_length=120, default="Taheri Enterprises")
@@ -609,3 +611,71 @@ class PMSchedule(models.Model):
     def next_due(self):
         from datetime import timedelta
         return self.start_date if not self.last_done else self.last_done + timedelta(days=self.every_days)
+
+
+# ---------------------------------------------------------------- quotations, customer returns, supplier returns
+class Quotation(models.Model):
+    STATUS = [("needs_approval", "Needs approval"), ("approved", "Approved"), ("rejected", "Rejected"), ("converted", "Converted to order")]
+    doc_no = models.CharField(max_length=20, unique=True, blank=True)
+    customer = models.ForeignKey(Party, on_delete=models.PROTECT, limit_choices_to={"kind": "customer"})
+    item = models.ForeignKey(Item, on_delete=models.PROTECT, limit_choices_to={"item_type": "finished"})
+    qty_kg = models.DecimalField(**KG)
+    rate_per_kg = models.DecimalField(max_digits=10, decimal_places=2)
+    valid_until = models.DateField()
+    status = models.CharField(max_length=14, choices=STATUS)
+    note = models.CharField(max_length=250, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="quotes_created")
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="quotes_approved")
+    so = models.ForeignKey(SalesOrder, null=True, blank=True, on_delete=models.SET_NULL)
+    created = models.DateTimeField(auto_now_add=True)
+
+    def save(self, *a, **k):
+        if not self.doc_no:
+            self.doc_no = next_doc_no("QT")
+        super().save(*a, **k)
+
+
+class SalesReturn(models.Model):
+    DECISIONS = [("restock", "Fit for sale: restock"), ("dispose", "Not fit: dispose"), ("replace", "Replace goods (no credit)")]
+    doc_no = models.CharField(max_length=20, unique=True, blank=True)
+    dispatch = models.ForeignKey(Dispatch, on_delete=models.PROTECT, related_name="returns")
+    lot = models.ForeignKey(Lot, on_delete=models.PROTECT)
+    qty_kg = models.DecimalField(**KG)
+    reason = models.CharField(max_length=250)
+    status = models.CharField(max_length=10, choices=[("registered", "Awaiting QC"), ("decided", "QC decided"), ("credited", "Credit note issued"), ("closed", "Closed")], default="registered")
+    decision = models.CharField(max_length=10, choices=DECISIONS, blank=True)
+    decision_note = models.CharField(max_length=250, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="returns_created")
+    decided_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="returns_decided")
+    created = models.DateTimeField(auto_now_add=True)
+
+    def save(self, *a, **k):
+        if not self.doc_no:
+            self.doc_no = next_doc_no("RET")
+        super().save(*a, **k)
+
+
+class CreditNote(models.Model):
+    doc_no = models.CharField(max_length=20, unique=True, blank=True)
+    customer = models.ForeignKey(Party, on_delete=models.PROTECT)
+    sales_return = models.OneToOneField(SalesReturn, on_delete=models.PROTECT)
+    taxable_value = models.DecimalField(max_digits=14, decimal_places=2)
+    cgst = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    sgst = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    igst = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    created = models.DateTimeField(auto_now_add=True)
+
+    def save(self, *a, **k):
+        if not self.doc_no:
+            self.doc_no = next_doc_no("CN")
+        super().save(*a, **k)
+
+
+class SupplierReturn(models.Model):
+    lot = models.ForeignKey(Lot, on_delete=models.PROTECT, related_name="supplier_returns")
+    qty_kg = models.DecimalField(**KG)
+    mode = models.CharField(max_length=10, choices=[("return", "Returned to supplier"), ("disposal", "Safely disposed")])
+    note = models.CharField(max_length=250, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    created = models.DateTimeField(auto_now_add=True)

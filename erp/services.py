@@ -246,7 +246,8 @@ def customer_outstanding(customer):
     """Invoiced via dispatch minus receipts. (Tally stays the book of record; this is the operational view.)"""
     inv = m.Dispatch.objects.filter(so__customer=customer).aggregate(t=Sum("amount"))["t"] or D("0")
     rec = m.Receipt.objects.filter(customer=customer).aggregate(t=Sum("amount"))["t"] or D("0")
-    return inv - rec
+    cn = m.CreditNote.objects.filter(customer=customer).aggregate(t=Sum("amount"))["t"] or D("0")
+    return inv - rec - cn
 
 
 def open_order_value(customer, exclude=None):
@@ -535,3 +536,114 @@ def maintenance_kpis(days=30):
     return {"open_breakdowns": m.MaintenanceOrder.objects.filter(kind="breakdown", closed_at__isnull=True).count(),
             "downtime_hours": down, "breakdowns": closed.count(), "overdue_pm": overdue,
             "mttr_hours": (down / closed.count()).quantize(D("0.01")) if closed.count() else D("0")}
+
+
+# ---------------------------------------------------------------- quotations
+@transaction.atomic
+def create_quotation(user, customer, item, qty_kg, rate, valid_until, note=""):
+    if isinstance(valid_until, str):
+        valid_until = date.fromisoformat(valid_until)
+    if valid_until < timezone.localdate():
+        raise ValidationError("Validity date is in the past.")
+    if D(qty_kg) <= 0 or D(rate) <= 0:
+        raise ValidationError("Quantity and rate must be positive.")
+    cs = m.CostSetting.get()
+    needs = item.list_price_per_kg > 0 and D(rate) < item.list_price_per_kg * (1 - cs.max_discount_pct / 100)
+    return m.Quotation.objects.create(customer=customer, item=item, qty_kg=D(qty_kg), rate_per_kg=D(rate), valid_until=valid_until, note=note,
+                                      status="needs_approval" if needs else "approved", created_by=user)
+
+
+@transaction.atomic
+def decide_quotation(user, q, approve):
+    if q.status != "needs_approval":
+        raise ValidationError("This quotation does not need approval.")
+    if q.created_by_id == user.id:
+        raise ValidationError("A discounted quotation must be approved by someone other than its creator.")
+    q.status, q.approved_by = ("approved" if approve else "rejected"), user
+    q.save(update_fields=["status", "approved_by"])
+    return q
+
+
+@transaction.atomic
+def convert_quotation(user, q):
+    if q.status != "approved":
+        raise ValidationError("Only approved quotations can become orders.")
+    if q.valid_until < timezone.localdate():
+        raise ValidationError(f"{q.doc_no} expired on {q.valid_until}.")
+    so = create_sales_order(user, q.customer, q.item, q.qty_kg, q.rate_per_kg, customer_po=q.doc_no)
+    q.status, q.so = "converted", so
+    q.save(update_fields=["status", "so"])
+    return so
+
+
+# ---------------------------------------------------------------- customer returns and credit notes
+@transaction.atomic
+def register_return(user, dispatch, lot, qty_kg, reason):
+    qty_kg = D(qty_kg)
+    line = dispatch.lines.filter(lot=lot).first()
+    if not line:
+        raise ValidationError(f"{lot.lot_no} was not part of {dispatch.doc_no}.")
+    if qty_kg <= 0:
+        raise ValidationError("Return quantity must be positive.")
+    already = m.SalesReturn.objects.filter(dispatch=dispatch, lot=lot).aggregate(t=Sum("qty_kg"))["t"] or D("0")
+    if already + qty_kg > line.qty_kg:
+        raise ValidationError(f"Only {line.qty_kg - already} kg of {lot.lot_no} can still be returned on {dispatch.doc_no}.")
+    if not reason.strip():
+        raise ValidationError("State the reason or complaint.")
+    return m.SalesReturn.objects.create(dispatch=dispatch, lot=lot, qty_kg=qty_kg, reason=reason.strip(), created_by=user)
+
+
+@transaction.atomic
+def decide_return(user, ret, decision, note, location=None):
+    """QC decides. Nothing re-enters stock until QC says restock."""
+    if ret.status != "registered":
+        raise ValidationError("This return has already been decided.")
+    if decision not in ("restock", "dispose", "replace"):
+        raise ValidationError("Unknown decision.")
+    if decision != "restock" and not note.strip():
+        raise ValidationError("A note is required for dispose or replace.")
+    if decision == "restock":
+        if ret.lot.qc_status != "released":
+            raise ValidationError(f"{ret.lot.lot_no} is {ret.lot.qc_status}; returned goods from a non-released lot cannot go back into stock.")
+        if location is None:
+            raise ValidationError("Choose the location to restock into.")
+        _post(ret.lot, location, ret.qty_kg, "sales_return", ret.doc_no, user)
+    ret.decision, ret.decision_note, ret.decided_by, ret.status = decision, note.strip(), user, "decided"
+    if decision == "replace":
+        ret.status = "closed"
+    ret.save()
+    return ret
+
+
+@transaction.atomic
+def issue_credit_note(user, ret):
+    if ret.status != "decided":
+        raise ValidationError("A credit note can be issued only after QC has decided the return.")
+    so = ret.dispatch.so
+    sol = so.lines.filter(item=ret.lot.item).first()
+    cs = m.CostSetting.get()
+    taxable = (ret.qty_kg * sol.rate_per_kg).quantize(D("0.01"))
+    cgst, sgst, igst = gst_split(taxable, ret.lot.item.gst_rate_pct, cs.company_state_code, so.customer.state_code)
+    cn = m.CreditNote.objects.create(customer=so.customer, sales_return=ret, taxable_value=taxable, cgst=cgst, sgst=sgst, igst=igst, amount=taxable + cgst + sgst + igst)
+    ret.status = "credited"
+    ret.save(update_fields=["status"])
+    m.TallyOutbox.objects.create(
+        erp_doc_type="credit_note", erp_doc_id=cn.pk, voucher_type="Credit Note",
+        payload={"note_no": cn.doc_no, "date": timezone.localdate().isoformat(), "customer": so.customer.name,
+                 "customer_ledger": so.customer.tally_ledger_ref or so.customer.name, "amount": str(cn.amount), "taxable": str(taxable),
+                 "cgst": str(cgst), "sgst": str(sgst), "igst": str(igst), "narration": f"{cn.doc_no} against {ret.dispatch.invoice_no} ({ret.doc_no})"})
+    return cn
+
+
+# ---------------------------------------------------------------- returning rejected material to suppliers
+@transaction.atomic
+def return_rejected_material(user, lot, qty_kg, mode, note, location):
+    if lot.origin != "receipt" or lot.qc_status not in ("rejected", "held"):
+        raise ValidationError("Only rejected or held supplier lots can be returned or disposed of.")
+    qty_kg = D(qty_kg)
+    if qty_kg <= 0 or qty_kg > stock_on_hand(lot):
+        raise ValidationError(f"Quantity must be between 0 and the {stock_on_hand(lot)} kg on hand.")
+    if mode not in ("return", "disposal"):
+        raise ValidationError("Unknown mode.")
+    _post(lot, location, -qty_kg, "disposal", f"SRET-{lot.lot_no}", user)
+    return m.SupplierReturn.objects.create(lot=lot, qty_kg=qty_kg, mode=mode, note=note, created_by=user)
