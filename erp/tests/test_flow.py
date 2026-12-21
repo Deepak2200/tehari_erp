@@ -403,3 +403,18 @@ class NewPagesTests(FlowBase):
         count.refresh_from_db()
         self.assertEqual(count.status, "approved")
         self.assertEqual(svc.stock_on_hand(lot), D("12000"))
+
+
+class BootstrapTests(TestCase):
+    def test_setup_is_idempotent_and_creates_admin_and_masters(self):
+        import os
+        from unittest import mock
+        from erp import bootstrap
+        env = {"DJANGO_SUPERUSER_USERNAME": "owner", "DJANGO_SUPERUSER_PASSWORD": "Strong-pass-1"}
+        with mock.patch.dict(os.environ, env):
+            bootstrap.setup()
+            bootstrap.setup()  # second run must change nothing
+        self.assertEqual(User.objects.filter(is_superuser=True).count(), 1)
+        self.assertTrue(m.Item.objects.filter(code="FG-RN").exists())
+        self.assertEqual(m.Recipe.objects.count(), 2)
+        self.assertFalse(User.objects.filter(username="qc").exists())  # no demo users without SEED_DEMO_PASSWORD

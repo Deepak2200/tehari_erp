@@ -46,7 +46,7 @@ Before first use, in `/admin/`: confirm locations, items, supplier approvals, QC
 python manage.py test
 ```
 
-38 tests cover gate rules, QC gates, genealogy, yield variance, dispatch weight checks, rollback on failure, recall, role restrictions, the audit trail, the Tally agent API and credit holds, receipts, costing arithmetic, stock counts, and a full workflow driven through the HTML forms.
+39 tests cover gate rules, QC gates, genealogy, yield variance, dispatch weight checks, rollback on failure, recall, role restrictions, the audit trail, the Tally agent API and credit holds, receipts, costing arithmetic, stock counts, and a full workflow driven through the HTML forms.
 
 ## Configuration
 
@@ -56,25 +56,34 @@ python manage.py test
 | `DJANGO_DEBUG` | `1` for local development (the default off Vercel); `0` on Vercel (the default there) |
 | `DJANGO_ALLOWED_HOSTS` | Comma separated; `.vercel.app` is added automatically on Vercel |
 | `DJANGO_CSRF_TRUSTED_ORIGINS` | Comma separated extra origins, for a custom domain (e.g. `https://erp.example.com`) |
+| `AUTO_SETUP` | `1` runs migrations, admin creation and seeding on first request (default on Vercel, off elsewhere) |
 | `DATABASE_URL` | PostgreSQL connection string (Neon, Vercel Postgres, any host). **Required on Vercel**; SQLite is only the local default |
 | `DB_SSLMODE` | Defaults to `require`; use `disable` for a local Postgres without SSL |
 | `DB_ENGINE=postgres`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` | Alternative to `DATABASE_URL` |
 | `TALLY_AGENT_TOKEN` | Shared secret for the Tally agent; the API is disabled when empty |
 
-## Deploying on Vercel
+## Deploying on Vercel (no commands to run)
 
-Vercel's filesystem is read-only and not persistent, so the app needs an external PostgreSQL database.
+The app sets itself up on its first request: it creates the database tables, your admin login and the starter master data. You only need a database and a few environment variables.
 
-1. Create a PostgreSQL database (for example Neon, or Vercel's Postgres integration) and copy its connection string.
-2. In Vercel, Project Settings, Environment Variables, add `DJANGO_SECRET_KEY` and `DATABASE_URL`. Optionally `TALLY_AGENT_TOKEN`.
-3. Create the tables **once**, from your own computer, pointing at that database:
-   ```bash
-   export DATABASE_URL="postgresql://user:password@host/dbname"      # Windows PowerShell: $env:DATABASE_URL="..."
-   python manage.py migrate
-   python manage.py seed_demo --password "choose-a-password"          # optional demo users and masters
-   python manage.py createsuperuser
-   ```
-4. Redeploy. Debug is off on Vercel by default; never set `DJANGO_DEBUG=1` on a public deployment, because the error page prints settings.
+1. **Create a PostgreSQL database.** Easiest: in your Vercel project open **Storage**, add **Neon** (Postgres) and connect it to the project. That adds `POSTGRES_URL` / `DATABASE_URL` for you. Any other PostgreSQL works too: just set `DATABASE_URL`.
+2. **Add these environment variables** in Project Settings, Environment Variables (Production):
+
+   | Variable | Value |
+   |---|---|
+   | `DJANGO_SECRET_KEY` | any long random string (required) |
+   | `DJANGO_SUPERUSER_USERNAME` | the admin login you want, e.g. `admin` |
+   | `DJANGO_SUPERUSER_PASSWORD` | a strong password |
+   | `SEED_DEMO_PASSWORD` | *optional*: also creates the 8 role demo users (security, stores, qc, production, sales, dispatch, finance, management) with this password |
+
+3. **Redeploy** (Deployments, Redeploy). Open the site and sign in with the admin login. The first page load takes a few seconds longer while it sets up.
+
+Notes
+- The admin login is created only if no admin exists, so changing the password variable later does not reset it. Change passwords in `/admin/`.
+- Debug is off on Vercel and must stay off: the debug error page prints settings. Look at Vercel's function logs for errors instead.
+- Disable the self-setup with `AUTO_SETUP=0` if you prefer to run `python manage.py migrate` yourself.
+- New versions that add database tables migrate themselves on the next cold start.
+- Vercel suits a demo or pilot. For daily plant use, a normal server next to the Tally PC is the better home (see `docs/ARCHITECTURE_AND_PLAN.md`).
 
 ## Tally agent
 
@@ -97,4 +106,4 @@ Business rules live in `erp/services.py`; model `save()` methods add a second la
 - Single-currency, single-company, single-plant defaults; GST calculation is not implemented (invoice amount is quantity x rate). Customer outstanding is an operational figure (dispatch invoices minus recorded receipts); Tally remains the book of record. Costing rates (item standard cost, conversion cost, bag cost) are placeholders to be set in Admin.
 - Stock ledger immutability is enforced at the model layer; add database-level permissions in production.
 - Approval workflows are limited to role checks; value-band approvals are not yet built.
-- Not load tested. The test suite passes on SQLite and, at the previous commit, on PostgreSQL 16; the newest tests have so far run on SQLite only.
+- Not load tested. The 39 tests pass on both SQLite and PostgreSQL 16.

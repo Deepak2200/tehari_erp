@@ -42,6 +42,11 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
+# Self-setup on first request (migrate, admin user, starter data). On by default on Vercel only.
+AUTO_SETUP = os.environ.get("AUTO_SETUP", "1" if ON_VERCEL else "0") == "1"
+if AUTO_SETUP:
+    MIDDLEWARE.insert(0, "erp.bootstrap.AutoSetupMiddleware")
+
 ROOT_URLCONF = "config.urls"
 TEMPLATES = [{
     "BACKEND": "django.template.backends.django.DjangoTemplates",
@@ -60,7 +65,8 @@ def _database_from_url(url):
         raise ImproperlyConfigured("DATABASE_URL must start with postgres:// or postgresql://")
     return {"ENGINE": "django.db.backends.postgresql", "NAME": u.path.lstrip("/"), "USER": unquote(u.username or ""),
             "PASSWORD": unquote(u.password or ""), "HOST": u.hostname or "", "PORT": str(u.port or 5432),
-            "CONN_MAX_AGE": 0, "OPTIONS": {"sslmode": os.environ.get("DB_SSLMODE", "require")}}
+            "CONN_MAX_AGE": 0, "DISABLE_SERVER_SIDE_CURSORS": True,  # safe behind pgbouncer / Neon pooler
+            "OPTIONS": {"sslmode": os.environ.get("DB_SSLMODE", "require")}}
 
 
 # Production: set DATABASE_URL (Neon / Vercel Postgres / any PostgreSQL). Development: SQLite by default.
