@@ -920,3 +920,27 @@ class ConfigGuardTests(TestCase):
             self.assertContains(r, "DJANGO_SECRET_KEY", status_code=503)
             self.assertEqual(self.client.get("/").status_code, 503)
         self.assertEqual(self.client.get("/accounts/login/").status_code, 200)
+
+
+class LoginPageTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        User.objects.create_user("tester", password="Good-pass-123")
+
+    def test_login_page_is_standalone_with_farm_artwork(self):
+        r = self.client.get("/accounts/login/")
+        self.assertContains(r, "Welcome back")
+        self.assertContains(r, "<svg")                       # inline farm scene, no external image needed
+        self.assertContains(r, "Vision for Good Nutrition")
+        self.assertNotContains(r, "Gate and weighbridge")    # no app menu before sign-in
+
+    def test_wrong_password_shows_friendly_error(self):
+        r = self.client.post("/accounts/login/", {"username": "tester", "password": "nope"})
+        self.assertContains(r, "Wrong username or password")
+
+    def test_sign_in_redirects_and_keeps_next(self):
+        r = self.client.post("/accounts/login/", {"username": "tester", "password": "Good-pass-123", "next": "/lots/"})
+        self.assertRedirects(r, "/lots/", fetch_redirect_response=False)
+        self.client.logout()
+        r = self.client.post("/accounts/login/", {"username": "tester", "password": "Good-pass-123"})
+        self.assertRedirects(r, "/", fetch_redirect_response=False)
