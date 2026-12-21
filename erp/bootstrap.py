@@ -60,3 +60,24 @@ class AutoSetupMiddleware:
     def __call__(self, request):
         run_once()
         return self.get_response(request)
+
+
+class ConfigGuardMiddleware:
+    """If required production settings are missing, say exactly what to set instead of failing obscurely."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        from django.conf import settings
+        from django.http import HttpResponse
+        errors = getattr(settings, "CONFIG_ERRORS", [])
+        if errors:
+            items = "".join(f"<li>{e}</li>" for e in errors)
+            return HttpResponse(
+                "<!DOCTYPE html><html><body style='font-family:system-ui;max-width:640px;margin:60px auto'>"
+                "<h2>Taheri ERP: configuration incomplete</h2><p>The application is deployed but cannot start yet. Set these "
+                "environment variables in the hosting dashboard (Project Settings, Environment Variables, enable Production), then redeploy:</p>"
+                f"<ul>{items}</ul><p>Also set DJANGO_SUPERUSER_USERNAME and DJANGO_SUPERUSER_PASSWORD to create your first admin login.</p>"
+                "</body></html>", status=503)
+        return self.get_response(request)

@@ -10,12 +10,18 @@ ON_VERCEL = bool(os.environ.get("VERCEL"))
 # Debug is ON for local development and OFF on Vercel unless explicitly enabled.
 DEBUG = os.environ.get("DJANGO_DEBUG", "0" if ON_VERCEL else "1") == "1"
 
+# Missing production settings must not crash the *build* (Vercel imports settings while building).
+# Instead they are listed here and ErpConfigGuard answers every request with a clear 503 until fixed.
+CONFIG_ERRORS = []
+
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "")
 if not SECRET_KEY:
     if DEBUG:
         SECRET_KEY = "dev-only-insecure-key-change-me"
     else:
-        raise ImproperlyConfigured("Set the DJANGO_SECRET_KEY environment variable (any long random string).")
+        import secrets
+        SECRET_KEY = secrets.token_urlsafe(50)  # throwaway: the site is blocked until a real key is set
+        CONFIG_ERRORS.append("DJANGO_SECRET_KEY is not set (use any long random string).")
 
 ALLOWED_HOSTS = [h.strip() for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()]
 CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()]
@@ -46,6 +52,7 @@ MIDDLEWARE = [
 AUTO_SETUP = os.environ.get("AUTO_SETUP", "1" if ON_VERCEL else "0") == "1"
 if AUTO_SETUP:
     MIDDLEWARE.insert(0, "erp.bootstrap.AutoSetupMiddleware")
+MIDDLEWARE.insert(0, "erp.bootstrap.ConfigGuardMiddleware")  # must run first
 
 ROOT_URLCONF = "config.urls"
 TEMPLATES = [{
@@ -81,7 +88,8 @@ elif os.environ.get("DB_ENGINE") == "postgres":
         "PORT": os.environ.get("DB_PORT", "5432"),
     }}
 elif ON_VERCEL:
-    raise ImproperlyConfigured("Set DATABASE_URL to a PostgreSQL database. SQLite cannot persist on Vercel.")
+    CONFIG_ERRORS.append("DATABASE_URL is not set (a PostgreSQL connection string; SQLite cannot persist on Vercel).")
+    DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}}  # never used while blocked
 else:
     DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}}
 

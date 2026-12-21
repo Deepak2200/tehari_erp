@@ -893,3 +893,30 @@ class DemoScriptTest(TestCase):
         self.assertContains(r, "1 dispatch(es) affected")
         fg.refresh_from_db()
         self.assertEqual(fg.qc_status, "held")
+
+
+class ConfigGuardTests(TestCase):
+    def run_settings(self, env):
+        import os, subprocess, sys
+        code = ("import os,django;os.environ['DJANGO_SETTINGS_MODULE']='config.settings';django.setup();"
+                "from django.conf import settings;print('OK', settings.DEBUG, len(settings.CONFIG_ERRORS))")
+        base = {k: v for k, v in os.environ.items() if k not in ("DJANGO_SECRET_KEY", "DATABASE_URL", "POSTGRES_URL", "VERCEL", "DJANGO_DEBUG", "DB_ENGINE")}
+        return subprocess.run([sys.executable, "-c", code], env={**base, **env}, capture_output=True, text=True, cwd=str(__import__("django").conf.settings.BASE_DIR))
+
+    def test_build_does_not_crash_when_vercel_settings_are_missing(self):
+        r = self.run_settings({"VERCEL": "1"})          # what Vercel's build step does with nothing configured
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertEqual(r.stdout.strip(), "OK False 2")  # debug off, two problems reported
+
+    def test_fully_configured_has_no_errors(self):
+        r = self.run_settings({"VERCEL": "1", "DJANGO_SECRET_KEY": "k", "DATABASE_URL": "postgresql://u:p@localhost:5432/d"})
+        self.assertEqual(r.stdout.strip(), "OK False 0", r.stderr[-400:])
+
+    def test_unconfigured_site_answers_503_with_instructions_and_never_serves_pages(self):
+        from django.test import override_settings
+        with override_settings(CONFIG_ERRORS=["DJANGO_SECRET_KEY is not set (use any long random string)."]):
+            r = self.client.get("/accounts/login/")
+            self.assertEqual(r.status_code, 503)
+            self.assertContains(r, "DJANGO_SECRET_KEY", status_code=503)
+            self.assertEqual(self.client.get("/").status_code, 503)
+        self.assertEqual(self.client.get("/accounts/login/").status_code, 200)

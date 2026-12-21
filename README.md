@@ -54,7 +54,7 @@ Before first use, in `/admin/`: confirm locations, items, supplier approvals, QC
 python manage.py test
 ```
 
-69 tests cover gate rules, QC gates, genealogy, yield variance, dispatch weight checks, rollback on failure, recall, role restrictions, the audit trail, the Tally agent API and credit holds, receipts, costing arithmetic, stock counts, and a full workflow driven through the HTML forms.
+72 tests cover gate rules, QC gates, genealogy, yield variance, dispatch weight checks, rollback on failure, recall, role restrictions, the audit trail, the Tally agent API and credit holds, receipts, costing arithmetic, stock counts, and a full workflow driven through the HTML forms.
 
 ## Configuration
 
@@ -84,9 +84,11 @@ The app sets itself up on its first request: it creates the database tables, you
    | `DJANGO_SUPERUSER_PASSWORD` | a strong password |
    | `SEED_DEMO_PASSWORD` | *optional*: also creates the 10 role demo users (security, stores, purchase, qc, production, sales, dispatch, maintenance, finance, management) with this password |
 
+   When adding each variable, tick **Production** (and Preview if you use it). Variables added after a deployment only apply to the next one.
 3. **Redeploy** (Deployments, Redeploy). Open the site and sign in with the admin login. The first page load takes a few seconds longer while it sets up.
 
 Notes
+- If a required variable is missing, the build still succeeds and the site shows a **"configuration incomplete"** page (HTTP 503) naming exactly what to set. It never runs with an unsafe key or without a database.
 - The admin login is created only if no admin exists, so changing the password variable later does not reset it. Change passwords in `/admin/`.
 - Debug is off on Vercel and must stay off: the debug error page prints settings. Look at Vercel's function logs for errors instead.
 - Disable the self-setup with `AUTO_SETUP=0` if you prefer to run `python manage.py migrate` yourself.
@@ -114,4 +116,4 @@ Business rules live in `erp/services.py`; model `save()` methods add a second la
 - Single-currency, single-company, single-plant defaults; GST rates are not preset: set each item's GST % and HSN, each customer's GST state code, and the company GSTIN/state in Admin (Items, Parties, Cost settings) as advised by the company's accountant; e-invoice (IRN) and e-way bill generation are not implemented. Purchase-side GST/input credit is handled in Tally. Customer outstanding is an operational figure (dispatch invoices minus recorded receipts); Tally remains the book of record. Costing rates (item standard cost, conversion cost, bag cost) are placeholders to be set in Admin.
 - Stock ledger immutability is enforced at the model layer; add database-level permissions in production.
 - Approval workflows are limited to role checks; value-band approvals are not yet built.
-- Not load tested. The 69 tests pass on both SQLite and PostgreSQL 16.
+- Not load tested. The 72 tests pass on both SQLite and PostgreSQL 16.
