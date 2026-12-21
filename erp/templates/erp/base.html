@@ -26,7 +26,8 @@ button,.btn{background:var(--red);color:#fff;border:0;border-radius:5px;padding:
 <small>Inbound</small><a href="{% url 'receive' %}">Gate and weighbridge</a><a href="{% url 'lots' %}">Lots</a><a href="{% url 'qc_queue' %}">QC queue</a>
 <small>Production</small><a href="{% url 'production' %}">Orders</a><a href="{% url 'batch_new' %}">New batch</a><a href="{% url 'batches' %}">Batches</a>
 <small>Sales</small><a href="{% url 'sales' %}">Sales orders</a><a href="{% url 'dispatch_new' %}">Dispatch</a><a href="{% url 'dispatches' %}">Dispatch history</a>
-<small>Control</small><a href="{% url 'stock' %}">Stock</a><a href="{% url 'trace' %}">Traceability</a><a href="{% url 'recall' %}">Recall</a><a href="{% url 'tally' %}">Tally sync</a><a href="{% url 'audit' %}">Audit trail</a>
+<small>Finance</small><a href="{% url 'credit' %}">Credit control</a><a href="{% url 'receipts' %}">Receipts</a><a href="{% url 'costing' %}">Batch costing</a><a href="{% url 'expenses' %}">Expenses</a>
+<small>Control</small><a href="{% url 'stock' %}">Stock</a><a href="{% url 'counts' %}">Stock counts</a><a href="{% url 'trace' %}">Traceability</a><a href="{% url 'recall' %}">Recall</a><a href="{% url 'tally' %}">Tally sync</a><a href="{% url 'audit' %}">Audit trail</a>
 {% if user.is_staff %}<a href="{% url 'admin:index' %}">Admin / masters</a>{% endif %}
 <small>{{ user.username }}</small>
 <form method="post" action="{% url 'logout' %}" style="padding:0 16px">{% csrf_token %}<button style="background:#333;padding:5px 10px">Sign out</button></form>

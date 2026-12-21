@@ -10,7 +10,7 @@ _current_user = contextvars.ContextVar("current_user", default=None)
 
 AUDITED = {
     "Party", "Item", "PurchaseOrder", "Weighment", "Lot", "Grn", "Inspection", "Recipe", "ProductionOrder",
-    "ProductionBatch", "SalesOrder", "Dispatch", "TallyOutbox", "Spec", "SpecParameter",
+    "ProductionBatch", "SalesOrder", "Dispatch", "TallyOutbox", "Spec", "SpecParameter", "Receipt", "Expense", "StockCount", "CostSetting",
 }
 
 

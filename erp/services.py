@@ -2,7 +2,7 @@
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Sum
 from django.utils import timezone
 
@@ -146,6 +146,8 @@ def create_batch(user, order, consumption, *, output_kg, reject_kg, location):
 @transaction.atomic
 def dispatch_goods(user, so, lines, *, vehicle_reg, driver, tare_kg, gross_kg, location):
     """lines: list of (lot, bags). Weighbridge net must equal bags x bag weight."""
+    if so.status == "credit_hold":
+        raise ValidationError(f"{so.doc_no} is on credit hold; Finance must release it first.")
     if so.status in ("closed", "cancelled"):
         raise ValidationError("Sales order is not open.")
     vehicle, _ = m.Vehicle.objects.get_or_create(reg_no=vehicle_reg.strip().upper())
@@ -176,7 +178,8 @@ def dispatch_goods(user, so, lines, *, vehicle_reg, driver, tare_kg, gross_kg, l
     so.status = "closed" if all(l.dispatched_kg >= l.qty_kg for l in so.lines.all()) else "partial"
     so.save(update_fields=["status"])
     dc.invoice_no = m.next_doc_no("INV")
-    dc.save(update_fields=["invoice_no"])
+    dc.amount = amount.quantize(D("0.01"))
+    dc.save(update_fields=["invoice_no", "amount"])
     gp.out_time = timezone.now()
     gp.save(update_fields=["out_time"])
     m.TallyOutbox.objects.create(
@@ -212,3 +215,134 @@ def recall_batch(user, batch, reason):
     lot.qc_status = "held"
     lot.save(update_fields=["qc_status"])
     return list(m.DispatchLine.objects.filter(lot=lot).select_related("dispatch", "dispatch__so__customer"))
+
+
+# ---------------------------------------------------------------- credit control and receipts
+def customer_outstanding(customer):
+    """Invoiced via dispatch minus receipts. (Tally stays the book of record; this is the operational view.)"""
+    inv = m.Dispatch.objects.filter(so__customer=customer).aggregate(t=Sum("amount"))["t"] or D("0")
+    rec = m.Receipt.objects.filter(customer=customer).aggregate(t=Sum("amount"))["t"] or D("0")
+    return inv - rec
+
+
+def open_order_value(customer, exclude=None):
+    total = D("0")
+    qs = m.SalesOrder.objects.filter(customer=customer, status__in=["open", "partial"])
+    if exclude:
+        qs = qs.exclude(pk=exclude.pk)
+    for so in qs:
+        for l in so.lines.all():
+            total += max(l.qty_kg - l.dispatched_kg, D("0")) * l.rate_per_kg
+    return total
+
+
+@transaction.atomic
+def create_sales_order(user, customer, item, qty_kg, rate_per_kg, customer_po=""):
+    """Creates the order; places it on credit hold when exposure would exceed the customer's limit."""
+    if customer.kind != "customer":
+        raise ValidationError("Not a customer.")
+    so = m.SalesOrder.objects.create(customer=customer, customer_po=customer_po)
+    m.SalesOrderLine.objects.create(so=so, item=item, qty_kg=D(qty_kg), rate_per_kg=D(rate_per_kg))
+    exposure = customer_outstanding(customer) + open_order_value(customer, exclude=so) + D(qty_kg) * D(rate_per_kg)
+    if customer.credit_limit is not None and exposure > customer.credit_limit:
+        so.status = "credit_hold"
+        so.hold_note = f"Exposure {exposure:,.2f} exceeds credit limit {customer.credit_limit:,.2f}"
+        so.save(update_fields=["status", "hold_note"])
+    return so
+
+
+@transaction.atomic
+def release_credit_hold(user, so, reason):
+    if so.status != "credit_hold":
+        raise ValidationError("Order is not on credit hold.")
+    if not reason.strip():
+        raise ValidationError("A reason is required to release a credit hold.")
+    so.status, so.hold_note = "open", f"Released by {user}: {reason}"
+    so.save(update_fields=["status", "hold_note"])
+    return so
+
+
+def record_receipt(customer, amount, date, reference, source="manual"):
+    amount = D(amount)
+    if amount <= 0:
+        raise ValidationError("Receipt amount must be positive.")
+    try:
+        with transaction.atomic():
+            return m.Receipt.objects.create(customer=customer, amount=amount, date=date, reference=reference.strip(), source=source)
+    except IntegrityError:
+        raise ValidationError(f"Receipt {reference} already recorded for {customer}.")
+
+
+# ---------------------------------------------------------------- batch costing
+def batch_cost(batch):
+    """Provisional batch cost: material (PO rate, else item standard) + bags + conversion. Per good kg of output."""
+    cs = m.CostSetting.get()
+    material = D("0")
+    for c in batch.consumption.select_related("lot__po", "lot__item"):
+        rate = None
+        if c.lot.po_id:
+            line = c.lot.po.lines.filter(item=c.lot.item).first()
+            rate = line.rate if line and line.rate else None
+        if rate is None:
+            rate = c.lot.item.std_cost_per_kg
+        material += c.qty_kg * rate
+    packaging = cs.bag_cost * batch.bags
+    conversion = batch.output_kg * cs.conversion_cost_per_kg
+    total = material + packaging + conversion
+    per_kg = (total / batch.output_kg).quantize(D("0.01")) if batch.output_kg else D("0")
+    return {"material": material.quantize(D("0.01")), "packaging": packaging.quantize(D("0.01")), "conversion": conversion.quantize(D("0.01")),
+            "total": total.quantize(D("0.01")), "per_kg": per_kg, "per_mt": (per_kg * 1000).quantize(D("0.01"))}
+
+
+def avg_selling_rate(item):
+    rows = m.SalesOrderLine.objects.filter(item=item, so__status__in=["open", "partial", "closed"])
+    qty = sum((r.qty_kg for r in rows), D("0"))
+    return (sum((r.qty_kg * r.rate_per_kg for r in rows), D("0")) / qty).quantize(D("0.01")) if qty else None
+
+
+# ---------------------------------------------------------------- physical stock count
+@transaction.atomic
+def start_count(user, location):
+    if m.StockCount.objects.filter(location=location, status__in=["open", "submitted"]).exists():
+        raise ValidationError("A count for this location is already in progress.")
+    count = m.StockCount.objects.create(location=location, created_by=user)
+    rows = (m.StockLedger.objects.filter(location=location).values("lot").annotate(q=Sum("qty_kg")).exclude(q=0))
+    for r in rows:
+        m.StockCountLine.objects.create(count=count, lot_id=r["lot"], book_kg=r["q"])
+    if not count.lines.exists():
+        raise ValidationError("No stock recorded at this location.")
+    return count
+
+
+@transaction.atomic
+def submit_count(count, actuals):
+    """actuals: {line_id: Decimal}. All lines must be counted."""
+    if count.status != "open":
+        raise ValidationError("Count is not open.")
+    for line in count.lines.all():
+        v = actuals.get(line.pk)
+        if v is None:
+            raise ValidationError(f"Enter the counted quantity for {line.lot.lot_no}.")
+        if D(v) < 0:
+            raise ValidationError("Counted quantity cannot be negative.")
+        line.actual_kg = D(v)
+        line.save(update_fields=["actual_kg"])
+    count.status = "submitted"
+    count.save(update_fields=["status"])
+    return count
+
+
+@transaction.atomic
+def approve_count(user, count):
+    """Posts adjustments for variances. The approver must differ from whoever started the count."""
+    if count.status != "submitted":
+        raise ValidationError("Count has not been submitted.")
+    if count.created_by_id == user.id:
+        raise ValidationError("A count cannot be approved by the person who started it.")
+    for line in count.lines.select_related("lot"):
+        diff = line.actual_kg - line.book_kg
+        if diff != 0:
+            _post(line.lot, count.location, diff, "adjustment", count.doc_no, user)
+    count.status, count.approved_by = "approved", user
+    count.save(update_fields=["status", "approved_by"])
+    return count

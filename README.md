@@ -15,9 +15,13 @@ Manufacturing ERP for Taheri Enterprises (cattle feed from industrial food by-pr
 | Sales and dispatch | Sales orders, dispatch of released lots only, outbound weighment must match bags x bag weight, order balance tracking, invoice number |
 | Traceability | Batch to supplier lots and vehicles, supplier lot to batches and customers, recall hold with affected shipments |
 | Tally | Outbox with duplicate prevention, token-protected agent API, retry of failed postings, sample outbound agent (untested against live Tally) |
+| Credit control | Orders that would push a customer past their credit limit (outstanding + open orders + this order) go on credit hold; dispatch is blocked until Finance releases with a reason. Receipts reduce outstanding (manual entry, or import API, idempotent by reference) |
+| Costing | Provisional batch cost: material (PO rate, else item standard cost) + bags + conversion cost, cost per kg and per MT, margin vs average order rate |
+| Expenses | Capture by head and cost centre with totals |
+| Stock counts | Frozen book quantities, count entry, variance approval by a different user, adjustments posted to the ledger |
 | Controls | Role-based access (8 roles), audit trail, Django admin for masters, POs, recipes, specs |
 
-Not yet built (see `docs/Taheri_ERP_Screen_Spec.xlsx` for the full 107-screen scope): quotations and credit control, supplier claims, physical counts, maintenance, expenses and batch costing, report centre, sustainability report, label printing, automated weighbridge reading, inbound Tally pull (receipts and balances).
+Not yet built (see `docs/Taheri_ERP_Screen_Spec.xlsx` for the full 107-screen scope): quotations, supplier claims and returns, supplier invoice matching, maintenance, report centre, sustainability report, label printing, automated weighbridge reading, and the agent-side reader that pulls receipts and balances out of Tally (the ERP side, `/api/tally/receipts/`, is ready).
 
 ## Run it
 
@@ -42,7 +46,7 @@ Before first use, in `/admin/`: confirm locations, items, supplier approvals, QC
 python manage.py test
 ```
 
-26 tests cover gate rules, QC gates, genealogy, yield variance, dispatch weight checks, rollback on failure, recall, role restrictions, the audit trail, the Tally agent API and a full workflow driven through the HTML forms.
+38 tests cover gate rules, QC gates, genealogy, yield variance, dispatch weight checks, rollback on failure, recall, role restrictions, the audit trail, the Tally agent API and credit holds, receipts, costing arithmetic, stock counts, and a full workflow driven through the HTML forms.
 
 ## Configuration
 
@@ -90,7 +94,7 @@ Business rules live in `erp/services.py`; model `save()` methods add a second la
 
 ## Known limits
 
-- Single-currency, single-company, single-plant defaults; GST calculation is not implemented (invoice amount is quantity x rate).
+- Single-currency, single-company, single-plant defaults; GST calculation is not implemented (invoice amount is quantity x rate). Customer outstanding is an operational figure (dispatch invoices minus recorded receipts); Tally remains the book of record. Costing rates (item standard cost, conversion cost, bag cost) are placeholders to be set in Admin.
 - Stock ledger immutability is enforced at the model layer; add database-level permissions in production.
 - Approval workflows are limited to role checks; value-band approvals are not yet built.
-- Not load tested. The 26 tests pass on both SQLite and PostgreSQL 16.
+- Not load tested. The test suite passes on SQLite and, at the previous commit, on PostgreSQL 16; the newest tests have so far run on SQLite only.

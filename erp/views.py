@@ -4,7 +4,8 @@ from decimal import Decimal
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
-from django.db.models import Count, Sum
+from django.db.models import Count, Q, Sum
+from django import forms
 from django.forms import formset_factory
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -202,10 +203,16 @@ def sales(request):
     form = f.SalesOrderForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
         d = form.cleaned_data
-        so = m.SalesOrder.objects.create(customer=d["customer"], customer_po=d["customer_po"])
-        m.SalesOrderLine.objects.create(so=so, item=d["item"], qty_kg=d["qty_kg"], rate_per_kg=d["rate_per_kg"])
-        messages.success(request, f"Sales order {so.doc_no} created.")
-        return redirect("sales")
+        try:
+            so = svc.create_sales_order(request.user, d["customer"], d["item"], d["qty_kg"], d["rate_per_kg"], d["customer_po"])
+        except ValidationError as e:
+            _err(request, e)
+        else:
+            if so.status == "credit_hold":
+                messages.warning(request, f"{so.doc_no} is on CREDIT HOLD: {so.hold_note}. Finance must release it before dispatch.")
+            else:
+                messages.success(request, f"Sales order {so.doc_no} created.")
+            return redirect("sales")
     rows = []
     for so in m.SalesOrder.objects.select_related("customer").order_by("-id")[:30]:
         for l in so.lines.select_related("item"):
@@ -345,3 +352,154 @@ def agent_ack(request):
         o.status, o.error = "failed", str(d.get("error", ""))[:500]
     o.save()
     return JsonResponse({"ok": True})
+
+
+# ---------------------------------------------------------------- credit control and receipts
+@role_required("Finance", "Sales")
+def credit(request):
+    held = [[so.doc_no, str(so.customer), so.hold_note, (("Release", f"/credit/{so.pk}/release/") if request.user.is_superuser or request.user.groups.filter(name__in=["Finance", "Management"]).exists() else "")]
+            for so in m.SalesOrder.objects.filter(status="credit_hold").select_related("customer")]
+    rows = []
+    for c in m.Party.objects.filter(kind="customer", active=True).order_by("name"):
+        out = svc.customer_outstanding(c)
+        lim = c.credit_limit
+        rows.append([c.name, f"{lim:,.0f}" if lim is not None else "no limit", f"{out:,.2f}", f"{svc.open_order_value(c):,.2f}",
+                     "OVER LIMIT" if lim is not None and out + svc.open_order_value(c) > lim else ""])
+    return page(request, "Credit control", sub="Outstanding = dispatch invoices minus receipts. Orders that would breach a customer's credit limit are held.",
+                sections=[{"title": "Orders on credit hold", "headers": ["Order", "Customer", "Reason", ""], "rows": held},
+                          {"title": "Customer exposure", "headers": ["Customer", "Credit limit", "Outstanding", "Open order value", "Flag"], "rows": rows}])
+
+
+@role_required("Finance")
+def credit_release(request, pk):
+    so = get_object_or_404(m.SalesOrder, pk=pk, status="credit_hold")
+    form = f.ReasonForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        try:
+            svc.release_credit_hold(request.user, so, form.cleaned_data["reason"])
+            messages.success(request, f"{so.doc_no} released.")
+            return redirect("credit")
+        except ValidationError as e:
+            _err(request, e)
+    return page(request, f"Release credit hold: {so.doc_no}", sub=f"{so.customer}. {so.hold_note}", forms=[form], submit="Release order")
+
+
+@role_required("Finance")
+def receipts(request):
+    form = f.ReceiptForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        d = form.cleaned_data
+        try:
+            svc.record_receipt(d["customer"], d["amount"], d["date"], d["reference"])
+            messages.success(request, "Receipt recorded.")
+            return redirect("receipts")
+        except ValidationError as e:
+            _err(request, e)
+    rows = [[str(r.date), str(r.customer), f"{r.amount:,.2f}", r.reference, r.source] for r in m.Receipt.objects.select_related("customer").order_by("-date", "-id")[:50]]
+    return page(request, "Customer receipts", sub="Final receipt entry is made in Tally; record the reference here (or let the Tally agent import it) so credit control stays current.",
+                forms=[form], submit="Record receipt",
+                sections=[{"title": "Recent receipts", "headers": ["Date", "Customer", "Amount", "Reference", "Source"], "rows": rows}])
+
+
+# ---------------------------------------------------------------- costing and expenses
+@role_required("Finance", "Production")
+def costing(request):
+    rows = []
+    for b in m.ProductionBatch.objects.select_related("order__recipe__product").exclude(output_kg=0).order_by("-id")[:50]:
+        c = svc.batch_cost(b)
+        rate = svc.avg_selling_rate(b.order.recipe.product)
+        margin = f"{rate - c['per_kg']:,.2f}" if rate is not None else "-"
+        rows.append([(b.batch_no, f"/batches/{b.pk}/"), str(b.order.recipe.product), f"{b.output_kg:,.0f}", f"{c['material']:,.0f}", f"{c['packaging']:,.0f}", f"{c['conversion']:,.0f}",
+                     f"{c['per_kg']:,.2f}", f"{c['per_mt']:,.0f}", f"{rate:,.2f}" if rate is not None else "-", margin])
+    cs = m.CostSetting.get()
+    return page(request, "Batch costing", sub=f"Provisional. Material uses the PO rate, else the item's standard cost. Conversion {cs.conversion_cost_per_kg}/kg and bag cost {cs.bag_cost} are set in Admin, Cost settings. Margin = average order rate minus cost per kg.",
+                sections=[{"title": "", "headers": ["Batch", "Product", "Output kg", "Material", "Packaging", "Conversion", "Cost/kg", "Cost/MT", "Avg sell/kg", "Margin/kg"], "rows": rows}])
+
+
+@role_required("Finance")
+def expenses(request):
+    form = f.ExpenseForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        e = form.save(commit=False)
+        e.created_by = request.user
+        e.save()
+        messages.success(request, "Expense recorded.")
+        return redirect("expenses")
+    by_head = [[dict(m.Expense.HEADS)[r["head"]], f"{r['t']:,.2f}"] for r in m.Expense.objects.values("head").annotate(t=Sum("amount")).order_by("head")]
+    rows = [[str(e.date), e.get_head_display(), f"{e.amount:,.2f}", e.cost_centre, e.note, str(e.created_by or "")] for e in m.Expense.objects.select_related("created_by").order_by("-date", "-id")[:50]]
+    return page(request, "Expenses", forms=[form], submit="Record expense",
+                sections=[{"title": "Totals by head", "headers": ["Head", "Amount"], "rows": by_head},
+                          {"title": "Recent expenses", "headers": ["Date", "Head", "Amount", "Cost centre", "Note", "By"], "rows": rows}])
+
+
+# ---------------------------------------------------------------- physical stock counts
+@role_required("Stores")
+def counts(request):
+    form = f.StartCountForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        try:
+            c = svc.start_count(request.user, form.cleaned_data["location"])
+            messages.success(request, f"{c.doc_no} started with {c.lines.count()} lots. Book quantities are frozen.")
+            return redirect("count_detail", pk=c.pk)
+        except ValidationError as e:
+            _err(request, e)
+    rows = [[(c.doc_no, f"/counts/{c.pk}/"), str(c.location), c.status, str(c.created_by or ""), str(c.approved_by or "")] for c in m.StockCount.objects.select_related("location", "created_by", "approved_by").order_by("-id")[:30]]
+    return page(request, "Physical stock counts", sub="Start a count for a location, enter the counted quantities, then a different user approves the variances.",
+                forms=[form], submit="Start count", sections=[{"title": "Counts", "headers": ["Count", "Location", "Status", "Started by", "Approved by"], "rows": rows}])
+
+
+@role_required("Stores")
+def count_detail(request, pk):
+    count = get_object_or_404(m.StockCount.objects.select_related("location"), pk=pk)
+    lines = list(count.lines.select_related("lot__item"))
+    Lines = formset_factory(f.CountLineForm, extra=0)
+    initial = [{"line_id": l.pk, "actual_kg": l.actual_kg} for l in lines]
+    fs = Lines(request.POST or None, initial=initial)
+    if request.method == "POST" and count.status == "open" and fs.is_valid():
+        actuals = {c.cleaned_data["line_id"]: c.cleaned_data["actual_kg"] for c in fs if c.cleaned_data.get("line_id")}
+        try:
+            svc.submit_count(count, actuals)
+            messages.success(request, f"{count.doc_no} submitted for approval.")
+            return redirect("count_detail", pk=pk)
+        except ValidationError as e:
+            _err(request, e)
+    table = [[(l.lot.lot_no, f"/lots/{l.lot_id}/"), l.lot.item.name, f"{l.book_kg:,.3f}", "" if l.actual_kg is None else f"{l.actual_kg:,.3f}",
+              "" if l.variance_kg is None else f"{l.variance_kg:+,.3f}"] for l in lines]
+    sections = [{"title": f"{count.doc_no} at {count.location} ({count.status})", "headers": ["Lot", "Item", "Book kg", "Counted kg", "Variance"], "rows": table}]
+    if count.status == "open":
+        lbl = {l.pk: f"{l.lot.lot_no} {l.lot.item.name} (book {l.book_kg} kg)" for l in lines}
+        for fm in fs:
+            fm.fields["actual_kg"].label = lbl.get(fm.initial.get("line_id"), "Counted kg")
+        return page(request, count.doc_no, sub="Enter the physically counted kg for every lot.", forms=[fs], submit="Submit count", sections=sections)
+    if count.status == "submitted":
+        can_approve = request.user.is_superuser or request.user.groups.filter(name="Management").exists()
+        if can_approve and request.method == "POST":
+            try:
+                svc.approve_count(request.user, count)
+                messages.success(request, f"{count.doc_no} approved; adjustments posted.")
+                return redirect("count_detail", pk=pk)
+            except ValidationError as e:
+                _err(request, e)
+        return page(request, count.doc_no, sub="Awaiting approval by a manager other than the person who started the count." if can_approve else "Submitted. Waiting for a manager to approve.",
+                    forms=[forms.Form()] if can_approve else [], submit="Approve and post adjustments", sections=sections)
+    return page(request, count.doc_no, sub="Approved; adjustments posted to the stock ledger.", sections=sections)
+
+
+# ---------------------------------------------------------------- Tally agent: receipts import
+@csrf_exempt
+def agent_receipts(request):
+    """Agent posts customer receipts read from Tally: [{customer, amount, date, reference}]. Idempotent by reference."""
+    if request.method != "POST" or not _agent_ok(request):
+        return JsonResponse({"error": "unauthorized"}, status=401)
+    imported, skipped, unknown = 0, 0, []
+    for r in json.loads(request.body or "[]"):
+        cust = m.Party.objects.filter(kind="customer").filter(Q(tally_ledger_ref=r.get("customer")) | Q(name=r.get("customer"))).first()
+        if not cust:
+            unknown.append(r.get("customer"))
+            continue
+        try:
+            svc.record_receipt(cust, r["amount"], r["date"], r["reference"], source="tally")
+            imported += 1
+        except ValidationError:
+            skipped += 1
+    return JsonResponse({"imported": imported, "skipped": skipped, "unknown_customers": unknown})

@@ -63,6 +63,7 @@ class Item(models.Model):
     bag_kg = models.DecimalField(max_digits=8, decimal_places=3, default=Decimal("40"), help_text="Kg per bag (finished goods)")
     shelf_life_days = models.PositiveIntegerField(null=True, blank=True)
     reorder_level_kg = models.DecimalField(null=True, blank=True, **KG)
+    std_cost_per_kg = models.DecimalField(max_digits=10, decimal_places=2, default=0, help_text="Used for batch costing when no PO rate exists")
     tally_item_ref = models.CharField(max_length=100, blank=True)
     active = models.BooleanField(default=True)
 
@@ -363,11 +364,12 @@ class BatchConsumption(models.Model):
 
 # ---------------------------------------------------------------- sales and dispatch
 class SalesOrder(models.Model):
-    STATUS = [("open", "Open"), ("partial", "Partly dispatched"), ("closed", "Closed"), ("cancelled", "Cancelled")]
+    STATUS = [("credit_hold", "Credit hold"), ("open", "Open"), ("partial", "Partly dispatched"), ("closed", "Closed"), ("cancelled", "Cancelled")]
     doc_no = models.CharField(max_length=20, unique=True, blank=True)
     customer = models.ForeignKey(Party, on_delete=models.PROTECT, limit_choices_to={"kind": "customer"})
     customer_po = models.CharField(max_length=40, blank=True)
-    status = models.CharField(max_length=10, choices=STATUS, default="open")
+    hold_note = models.CharField(max_length=250, blank=True)
+    status = models.CharField(max_length=12, choices=STATUS, default="open")
     created = models.DateTimeField(auto_now_add=True)
 
     def save(self, *a, **k):
@@ -393,6 +395,7 @@ class Dispatch(models.Model):
     gate_pass = models.ForeignKey(GatePass, null=True, on_delete=models.PROTECT)
     weighment = models.ForeignKey(Weighment, null=True, on_delete=models.PROTECT)
     invoice_no = models.CharField(max_length=20, blank=True)
+    amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     status = models.CharField(max_length=10, default="confirmed")
     created = models.DateTimeField(auto_now_add=True)
 
@@ -450,3 +453,63 @@ class AuditLog(models.Model):
         if self.pk:
             raise ValidationError("Audit log is append-only.")
         super().save(*a, **k)
+
+
+# ---------------------------------------------------------------- credit, costing, expenses, stock counts
+class Receipt(models.Model):
+    """Customer payment received (entered manually or pulled from Tally)."""
+    customer = models.ForeignKey(Party, on_delete=models.PROTECT, limit_choices_to={"kind": "customer"})
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    date = models.DateField()
+    reference = models.CharField(max_length=60)
+    source = models.CharField(max_length=6, choices=[("manual", "Manual"), ("tally", "Tally")], default="manual")
+
+    class Meta:
+        unique_together = [("customer", "reference")]  # a receipt can be imported only once
+
+
+class CostSetting(models.Model):
+    """Single row of costing parameters used for provisional batch cost."""
+    conversion_cost_per_kg = models.DecimalField(max_digits=8, decimal_places=2, default=0, help_text="Power + labour + allocated overhead per kg of output")
+    bag_cost = models.DecimalField(max_digits=8, decimal_places=2, default=0, help_text="Packaging cost per finished bag")
+
+    @classmethod
+    def get(cls):
+        return cls.objects.first() or cls.objects.create()
+
+
+class Expense(models.Model):
+    HEADS = [("freight", "Freight"), ("power", "Power"), ("labour", "Labour"), ("maintenance", "Maintenance"),
+             ("packaging", "Packaging"), ("other", "Other")]
+    date = models.DateField()
+    head = models.CharField(max_length=12, choices=HEADS)
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    cost_centre = models.CharField(max_length=40, blank=True)
+    note = models.CharField(max_length=200, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+
+
+class StockCount(models.Model):
+    STATUS = [("open", "Counting"), ("submitted", "Submitted"), ("approved", "Approved")]
+    doc_no = models.CharField(max_length=20, unique=True, blank=True)
+    location = models.ForeignKey(Location, on_delete=models.PROTECT)
+    status = models.CharField(max_length=10, choices=STATUS, default="open")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="counts_started")
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="counts_approved")
+    created = models.DateTimeField(auto_now_add=True)
+
+    def save(self, *a, **k):
+        if not self.doc_no:
+            self.doc_no = next_doc_no("CNT")
+        super().save(*a, **k)
+
+
+class StockCountLine(models.Model):
+    count = models.ForeignKey(StockCount, on_delete=models.CASCADE, related_name="lines")
+    lot = models.ForeignKey(Lot, on_delete=models.PROTECT)
+    book_kg = models.DecimalField(**KG)  # frozen when the count starts
+    actual_kg = models.DecimalField(null=True, blank=True, **KG)
+
+    @property
+    def variance_kg(self):
+        return None if self.actual_kg is None else self.actual_kg - self.book_kg

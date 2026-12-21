@@ -88,3 +88,30 @@ class DispatchLineForm(forms.Form):
 class RecallForm(forms.Form):
     batch = forms.ModelChoiceField(m.ProductionBatch.objects.exclude(output_lot=None))
     reason = forms.CharField(widget=forms.Textarea(attrs={"rows": 2}))
+
+
+class ReceiptForm(forms.Form):
+    customer = forms.ModelChoiceField(m.Party.objects.filter(kind="customer", active=True))
+    amount = forms.DecimalField(min_value=Decimal("0.01"), decimal_places=2)
+    date = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}))
+    reference = forms.CharField(max_length=60, label="Reference (cheque / UTR / Tally voucher)")
+
+
+class ReasonForm(forms.Form):
+    reason = forms.CharField(widget=forms.Textarea(attrs={"rows": 2}))
+
+
+class ExpenseForm(forms.ModelForm):
+    class Meta:
+        model = m.Expense
+        fields = ["date", "head", "amount", "cost_centre", "note"]
+        widgets = {"date": forms.DateInput(attrs={"type": "date"})}
+
+
+class StartCountForm(forms.Form):
+    location = forms.ModelChoiceField(m.Location.objects.exclude(kind="line"))
+
+
+class CountLineForm(forms.Form):
+    line_id = forms.IntegerField(widget=forms.HiddenInput)
+    actual_kg = forms.DecimalField(min_value=Decimal("0"), decimal_places=3, required=False)

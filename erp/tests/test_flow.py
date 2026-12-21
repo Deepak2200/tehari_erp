@@ -271,3 +271,135 @@ class FormFlowTests(FlowBase):
         self.login("finance")
         r = self.client.get("/tally/")
         self.assertContains(r, "pending")
+
+
+class CreditTests(FlowBase):
+    def setUp(self):
+        self.rn = m.Item.objects.get(code="FG-RN")
+        self.cust.credit_limit = D("50000")
+        self.cust.save()
+
+    def order(self, qty, rate=25):
+        return svc.create_sales_order(self.user, self.cust, self.rn, qty, rate)
+
+    def test_within_limit_is_open(self):
+        self.assertEqual(self.order(1000).status, "open")  # 25,000
+
+    def test_over_limit_goes_on_hold_and_cannot_dispatch(self):
+        so = self.order(4000)  # 100,000 > 50,000
+        self.assertEqual(so.status, "credit_hold")
+        with self.assertRaises(ValidationError):
+            svc.dispatch_goods(self.user, so, [], vehicle_reg="X", driver="", tare_kg=1, gross_kg=2, location=self.fgw)
+
+    def test_open_orders_count_toward_exposure(self):
+        self.assertEqual(self.order(1500).status, "open")   # 37,500
+        self.assertEqual(self.order(1000).status, "credit_hold")  # +25,000 > 50,000
+
+    def test_release_needs_reason(self):
+        so = self.order(4000)
+        with self.assertRaises(ValidationError):
+            svc.release_credit_hold(self.user, so, " ")
+        svc.release_credit_hold(self.user, so, "Approved by director")
+        so.refresh_from_db()
+        self.assertEqual(so.status, "open")
+
+    def test_receipts_reduce_outstanding_and_are_idempotent(self):
+        lot = self.released_lot()
+        batch = self.make_batch(lot)
+        svc.record_inspection(self.user, batch.output_lot, GOOD_RN, "release")
+        so = self.order(4000, rate=10)  # 40,000 fits the limit
+        svc.release_credit_hold(self.user, so, "x") if so.status == "credit_hold" else None
+        svc.dispatch_goods(self.user, so, [(batch.output_lot, 100)], vehicle_reg="V1", driver="", tare_kg=7000, gross_kg=11000, location=self.fgw)
+        self.assertEqual(svc.customer_outstanding(self.cust), D("40000.00"))
+        svc.record_receipt(self.cust, 15000, "2026-12-01", "UTR1")
+        self.assertEqual(svc.customer_outstanding(self.cust), D("25000.00"))
+        with self.assertRaises(ValidationError):
+            svc.record_receipt(self.cust, 15000, "2026-12-01", "UTR1")
+
+
+class CostingTests(FlowBase):
+    def test_batch_cost_components(self):
+        lot = self.released_lot()
+        b = self.make_batch(lot, qty=10000, out=9600)      # 240 bags
+        c = svc.batch_cost(b)
+        # material 10000 kg x 2.00 std; bags 240 x 6; conversion 9600 x 3.50
+        self.assertEqual(c["material"], D("20000.00"))
+        self.assertEqual(c["packaging"], D("1440.00"))
+        self.assertEqual(c["conversion"], D("33600.00"))
+        self.assertEqual(c["total"], D("55040.00"))
+        self.assertEqual(c["per_kg"], D("5.73"))
+
+    def test_po_rate_overrides_standard_cost(self):
+        po = m.PurchaseOrder.objects.create(supplier=self.sup, status="approved")
+        m.PurchaseOrderLine.objects.create(po=po, item=self.bis, qty_kg=D("20000"), rate=D("5"))
+        lot = self.released_lot(po=po)
+        b = self.make_batch(lot, qty=10000, out=9600)
+        self.assertEqual(svc.batch_cost(b)["material"], D("50000.00"))
+
+
+class StockCountTests(FlowBase):
+    def setUp(self):
+        self.lot = self.released_lot()
+        self.counter = User.objects.get(username="stores")
+        self.approver = User.objects.get(username="management")
+
+    def test_count_variance_posts_adjustment_after_second_person_approves(self):
+        count = svc.start_count(self.counter, self.quar)
+        line = count.lines.get()
+        self.assertEqual(line.book_kg, D("12300"))
+        svc.submit_count(count, {line.pk: D("12250")})
+        with self.assertRaises(ValidationError):                 # starter cannot approve
+            svc.approve_count(self.counter, count)
+        svc.approve_count(self.approver, count)
+        self.assertEqual(svc.stock_on_hand(self.lot), D("12250"))
+        self.assertEqual(self.lot.ledger.filter(txn_type="adjustment").count(), 1)
+
+    def test_must_count_every_line_and_no_double_count(self):
+        count = svc.start_count(self.counter, self.quar)
+        with self.assertRaises(ValidationError):
+            svc.submit_count(count, {})
+        with self.assertRaises(ValidationError):
+            svc.start_count(self.counter, self.quar)
+
+    def test_unsubmitted_count_cannot_be_approved(self):
+        count = svc.start_count(self.counter, self.quar)
+        with self.assertRaises(ValidationError):
+            svc.approve_count(self.approver, count)
+
+
+class NewPagesTests(FlowBase):
+    def test_pages_and_receipt_import_api(self):
+        self.client.login(username="finance", password="Test-pass-123")
+        for name in ["credit", "receipts", "costing", "expenses"]:
+            self.assertEqual(self.client.get(reverse(name)).status_code, 200, name)
+        self.client.post("/expenses/", {"date": "2026-12-01", "head": "freight", "amount": "1500", "cost_centre": "BRM"})
+        self.assertEqual(m.Expense.objects.count(), 1)
+        self.client.login(username="stores", password="Test-pass-123")
+        self.assertEqual(self.client.get(reverse("counts")).status_code, 200)
+        self.assertEqual(self.client.get(reverse("expenses")).status_code, 403)
+
+        from django.test import override_settings
+        body = '[{"customer": "Hindustan Feeds", "amount": "5000", "date": "2026-12-02", "reference": "TV-1"}, {"customer": "Nobody", "amount": "1", "date": "2026-12-02", "reference": "TV-2"}]'
+        with override_settings(TALLY_AGENT_TOKEN="tok"):
+            h = {"Authorization": "Bearer tok"}
+            r = self.client.post("/api/tally/receipts/", body, content_type="application/json", headers=h)
+            self.assertEqual(r.json(), {"imported": 1, "skipped": 0, "unknown_customers": ["Nobody"]})
+            r = self.client.post("/api/tally/receipts/", body, content_type="application/json", headers=h)
+            self.assertEqual(r.json()["imported"], 0)  # same reference is not imported twice
+        self.assertEqual(m.Receipt.objects.count(), 1)
+
+    def test_count_workflow_through_forms(self):
+        lot = self.released_lot()
+        self.client.login(username="stores", password="Test-pass-123")
+        self.client.post("/counts/", {"location": self.quar.pk})
+        count = m.StockCount.objects.get()
+        line = count.lines.get()
+        r = self.client.post(f"/counts/{count.pk}/", {"form-TOTAL_FORMS": "1", "form-INITIAL_FORMS": "1", "form-MIN_NUM_FORMS": "0", "form-MAX_NUM_FORMS": "1000",
+                                                       "form-0-line_id": line.pk, "form-0-actual_kg": "12000"}, follow=True)
+        count.refresh_from_db()
+        self.assertEqual(count.status, "submitted")
+        self.client.login(username="management", password="Test-pass-123")
+        self.client.post(f"/counts/{count.pk}/")
+        count.refresh_from_db()
+        self.assertEqual(count.status, "approved")
+        self.assertEqual(svc.stock_on_hand(lot), D("12000"))

@@ -42,7 +42,7 @@ class Command(BaseCommand):
 
         raws = {}
         for code, name in RAW:
-            raws[code] = m.Item.objects.get_or_create(code=code, defaults={"name": name, "item_type": "raw"})[0]
+            raws[code] = m.Item.objects.get_or_create(code=code, defaults={"name": name, "item_type": "raw", "std_cost_per_kg": D("2.00")})[0]
         m.Item.objects.get_or_create(code="PK-BAG40", defaults={"name": "Bag 40 kg", "item_type": "packaging"})
         rn = m.Item.objects.get_or_create(code="FG-RN", defaults={"name": "ReNourish", "item_type": "finished", "hsn": "2309"})[0]
         fb = m.Item.objects.get_or_create(code="FG-FB", defaults={"name": "FatBoost", "item_type": "finished", "hsn": "2309"})[0]
@@ -70,6 +70,12 @@ class Command(BaseCommand):
                     m.RecipeLine.objects.create(recipe=r, item=raws[code], pct=D(pct))
                 r.status = "approved"  # demo only; real recipes need a named approver
                 r.save()
+
+        # Illustrative costing parameters; replace with Taheri's real figures.
+        cs = m.CostSetting.get()
+        if not cs.conversion_cost_per_kg:
+            cs.conversion_cost_per_kg, cs.bag_cost = D("3.50"), D("6.00")
+            cs.save()
 
         recipe(rn, [("RM-BIS", 40), ("RM-WAF", 25), ("RM-NDL", 20), ("RM-MIX", 15)])
         recipe(fb, [("RM-CHO", 40), ("RM-BIS", 30), ("RM-WAF", 30)])
