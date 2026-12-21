@@ -979,18 +979,33 @@ class SeedHistoryTests(TestCase):
         u = User.objects.create_superuser("root", password="x-Pass-12345")
         self.client.force_login(u)
         n = 60
-        for _ in range(30):
-            r = self.client.post("/demo-data/step/", {"from_back": n})
+        t = 0
+        for _ in range(40):
+            r = self.client.post("/demo-data/step/", {"from_back": n, "tail": t})
             self.assertEqual(r.status_code, 200, r.content)
             j = r.json()
             if j["done"]:
                 break
-            n = j["next"]
+            n, t = j["next"], j["next_tail"]
         self.assertTrue(j["done"])
+        self.assertTrue(m.PurchaseBill.objects.exists())
         self.assertGreater(m.Dispatch.objects.count(), 20)
         self.assertTrue(m.Quotation.objects.exists() and m.MaintenanceOrder.objects.exists() and m.SalesReturn.objects.exists())
         self.assertEqual(self.client.post("/demo-data/step/", {"from_back": 60}).status_code, 409)
-        self.assertContains(self.client.get("/demo-data/"), "already contains transactions")
+        self.assertContains(self.client.get("/demo-data/"), "Demo data is loaded and complete")
         clerk = User.objects.create_user("clerk", password="x-Pass-12345")
         self.client.force_login(clerk)
         self.assertEqual(self.client.get("/demo-data/").status_code, 403)
+
+    def test_half_finished_load_can_be_completed(self):
+        u = User.objects.create_superuser("root2", password="x-Pass-12345")
+        self.client.force_login(u)
+        call_command("seed_demo", verbosity=0)
+        call_command("seed_history", from_back=60, to_back=1, no_tail=True, verbosity=0)
+        call_command("seed_history", from_back=0, to_back=0, no_tail=True, verbosity=0)
+        self.assertFalse(m.Quotation.objects.exists())
+        self.assertContains(self.client.get("/demo-data/"), "Complete the remaining sections")
+        for t in (1, 2, 3, 4):
+            self.assertEqual(self.client.post("/demo-data/step/", {"tail": t}).status_code, 200)
+        self.assertTrue(m.Quotation.objects.exists() and m.PurchaseBill.objects.exists() and m.MaintenanceOrder.objects.exists())
+        self.assertContains(self.client.get("/demo-data/"), "complete")

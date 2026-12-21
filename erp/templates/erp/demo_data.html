@@ -6,23 +6,28 @@
 {% if empty %}
   <p>This system has no transactions yet, so it is safe to load the demonstration data. It takes about a minute. Keep this page open until it says finished.</p>
   <button id="go">Load demonstration data</button>
+{% elif missing %}
+  <p>An earlier load stopped part-way. These sections are still empty: <b>{{ missing|join:", " }}</b>.</p>
+  <button id="go">Complete the remaining sections</button>
+{% else %}
+  <p><b>Demo data is loaded and complete.</b> Nothing more to do. To protect real records, this tool never runs on a system that already holds transactions.</p>
+  <p><a class="btn" href="/">Open the dashboard</a></p>
+{% endif %}
+{% if empty or missing %}
   <div style="background:#eee;border-radius:6px;height:14px;margin-top:14px;overflow:hidden"><div id="bar" style="height:100%;width:0;background:var(--red);transition:width .4s"></div></div>
   <p id="msg" class="sub" style="margin-top:8px"></p>
-{% else %}
-  <p><b>Demo data was not loaded because this system already contains transactions.</b> To protect real records, the loader only works on an empty system.</p>
-  <p><a class="btn" href="/">Back to dashboard</a></p>
 {% endif %}
 </div>
-{% if empty %}<script>
+{% if empty or missing %}<script>
 const csrf = "{{ csrf_token }}", go = document.getElementById("go"), bar = document.getElementById("bar"), msg = document.getElementById("msg");
-async function step(n) {
-  const r = await fetch("{% url 'demo_data_step' %}", {method: "POST", headers: {"X-CSRFToken": csrf, "Content-Type": "application/x-www-form-urlencoded"}, body: "from_back=" + n});
-  let j = {}; try { j = await r.json(); } catch (e) { j = {error: "The server took too long. Reload this page and check the dashboard; if it is empty, press the button again."}; }
+async function step(n, t) {
+  const r = await fetch("{% url 'demo_data_step' %}", {method: "POST", headers: {"X-CSRFToken": csrf, "Content-Type": "application/x-www-form-urlencoded"}, body: "from_back=" + n + "&tail=" + t});
+  let j = {}; try { j = await r.json(); } catch (e) { j = {error: "The server took too long. Reload this page: it will offer to complete whatever is missing."}; }
   if (!r.ok) { msg.textContent = j.error || "Something went wrong."; go.disabled = false; return; }
   bar.style.width = j.percent + "%"; msg.textContent = j.percent + "% loaded";
   if (j.done) { msg.innerHTML = "Finished. <a href='/'>Open the dashboard</a>"; return; }
-  step(j.next);
+  step(j.next, j.next_tail);
 }
-go.onclick = () => { go.disabled = true; msg.textContent = "Starting..."; step({{ days }}); };
+go.onclick = () => { go.disabled = true; msg.textContent = "Starting..."; {% if empty %}step({{ days }}, 0){% else %}step(0, 1){% endif %}; };
 </script>{% endif %}
 {% endblock %}

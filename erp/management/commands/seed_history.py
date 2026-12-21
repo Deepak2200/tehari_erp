@@ -42,10 +42,12 @@ class Command(BaseCommand):
     def add_arguments(self, p):
         p.add_argument("--force", action="store_true")
         p.add_argument("--from-back", type=int, default=DAYS, help="first day to create, counted in days before today")
+        p.add_argument("--tail", type=int, default=0, help="run only finishing part 1-4 (maintenance; bills; counts and quotations; returns and open orders)")
+        p.add_argument("--no-tail", action="store_true", help="create the days but skip the finishing parts")
         p.add_argument("--to-back", type=int, default=0, help="last day to create (0 = today; the finishing touches run only then)")
 
     def handle(self, *a, **o):
-        first_chunk = o["from_back"] >= DAYS
+        first_chunk = o["from_back"] >= DAYS and not o["tail"]
         if first_chunk and m.Grn.objects.exists() and not o["force"]:
             self.stdout.write("History already present; nothing to do.")
             return
@@ -100,7 +102,7 @@ class Command(BaseCommand):
         invoices = [(d, d.created.astimezone().date()) for d in m.Dispatch.objects.select_related("so__customer").order_by("pk")
                     if f"NEFT-{d.invoice_no}" not in paid]
 
-        for back in range(o["from_back"], o["to_back"] - 1, -1):
+        for back in ([] if o["tail"] else range(o["from_back"], o["to_back"] - 1, -1)):
             day = today - timedelta(days=back)
             wd = day.weekday()
             if wd == 6:  # Sunday: plant closed
@@ -233,94 +235,105 @@ class Command(BaseCommand):
                 if rnd.random() < 0.15:
                     m.Expense.objects.create(date=day, head="packaging", amount=D(rnd.randint(10, 25) * 1000), cost_centre="Baramati", created_by=boss)
 
-        if o["to_back"] > 0:
+        if o["to_back"] > 0 or o["no_tail"]:
             self.stdout.write(f"Seeded days back {o['from_back']} to {o['to_back']}.")
             return
 
-        # ---- maintenance history
-        assets = {a.code: a for a in m.Asset.objects.all()}
-        faults = [("MILL-1", "Hammer mill screen worn, output uneven", 41, 5, "Screen replaced", 6500),
-                  ("BLEND-1", "Blender motor overheating", 27, 9, "Bearing and belt changed", 14200),
-                  ("PACK-1", "Stitching head jammed", 19, 2, "Head cleaned and re-timed", 1200),
-                  ("MILL-1", "Unusual vibration", 8, 7, "Rotor re-balanced", 9800)]
-        for code, desc, ago, hours, act, cost in faults:
-            op = timezone.now() - timedelta(days=ago)
-            order = svc.log_breakdown(store, assets[code], desc, opened_at=op)
-            svc.close_maintenance(store, order, act, technician="Vendor engineer", spares_note="As per job card", cost=cost, closed_at=op + timedelta(hours=hours))
-        svc.log_breakdown(store, assets["PACK-1"], "Conveyor belt slipping", opened_at=timezone.now() - timedelta(hours=5))
-        for sch in m.PMSchedule.objects.all()[:2]:
-            svc.complete_pm(store, sch, technician="In-house", on_date=today - timedelta(days=10))
+        if o["tail"] in (0, 1) and not m.MaintenanceOrder.objects.exists():
+            # ---- maintenance history
+            assets = {a.code: a for a in m.Asset.objects.all()}
+            faults = [("MILL-1", "Hammer mill screen worn, output uneven", 41, 5, "Screen replaced", 6500),
+                      ("BLEND-1", "Blender motor overheating", 27, 9, "Bearing and belt changed", 14200),
+                      ("PACK-1", "Stitching head jammed", 19, 2, "Head cleaned and re-timed", 1200),
+                      ("MILL-1", "Unusual vibration", 8, 7, "Rotor re-balanced", 9800)]
+            for code, desc, ago, hours, act, cost in faults:
+                op = timezone.now() - timedelta(days=ago)
+                order = svc.log_breakdown(store, assets[code], desc, opened_at=op)
+                svc.close_maintenance(store, order, act, technician="Vendor engineer", spares_note="As per job card", cost=cost, closed_at=op + timedelta(hours=hours))
+            svc.log_breakdown(store, assets["PACK-1"], "Conveyor belt slipping", opened_at=timezone.now() - timedelta(hours=5))
+            for sch in m.PMSchedule.objects.all()[:2]:
+                svc.complete_pm(store, sch, technician="In-house", on_date=today - timedelta(days=10))
 
-        # ---- procurement extras: bills, one return, one stock count, quotations, a customer return
-        for po in m.PurchaseOrder.objects.filter(status="closed")[:5]:
-            try:
-                exp = svc.po_expected_amount(po)
-                amt = exp if po.pk % 3 else exp * D("1.06")
-                if exp > 0:
-                    bill = svc.verify_bill(buyer, po.supplier, f"BILL-{po.pk:04d}", today - timedelta(days=3), po, amt.quantize(D("0.01")))
-                    if bill.status == "mismatch" and po.pk % 2:
-                        svc.decide_bill(boss, bill, True, "Rate revision agreed by phone")
-            except ValidationError:
-                pass
-        bad_lots = list(m.Lot.objects.filter(origin="receipt", qc_status__in=["rejected", "held"]).order_by("pk"))
-        for i, rejected in enumerate(bad_lots):
-            if svc.stock_on_hand(rejected) > 0 and i < len(bad_lots) - 2:
+            stamp(today - timedelta(days=1), 11)
+
+        if o["tail"] in (0, 2) and not m.PurchaseBill.objects.exists():
+            # ---- procurement extras: bills, one return, one stock count, quotations, a customer return
+            for po in m.PurchaseOrder.objects.filter(status="closed").order_by("-pk")[:12]:
                 try:
-                    svc.return_rejected_material(store, rejected, svc.stock_on_hand(rejected), "return" if i % 2 else "disposal",
-                                                 "Sent back to supplier" if i % 2 else "Disposed as unfit", quar)
+                    exp = svc.po_expected_amount(po)
+                    amt = exp if po.pk % 3 else exp * D("1.06")
+                    if exp > 0:
+                        bill = svc.verify_bill(buyer, po.supplier, f"BILL-{po.pk:04d}", today - timedelta(days=3), po, amt.quantize(D("0.01")))
+                        if bill.status == "mismatch" and po.pk % 2:
+                            svc.decide_bill(boss, bill, True, "Rate revision agreed by phone")
                 except ValidationError:
                     pass
-        try:
-            cnt = svc.start_count(store, fgw)
-            svc.submit_count(cnt, {l.pk: l.book_kg - (D("40") if i == 0 else D("0")) for i, l in enumerate(cnt.lines.all())})
-            svc.approve_count(boss, cnt)
-        except ValidationError:
-            pass
-        for c, code, disc in [(cust[0], "FG-RN", "1.0"), (cust[1], "FG-FB", "0.88"), (cust[2], "FG-RN", "0.90")]:
+            stamp(today - timedelta(days=1), 11)
+
+        if o["tail"] in (0, 3) and not m.Quotation.objects.exists():
+            bad_lots = list(m.Lot.objects.filter(origin="receipt", qc_status__in=["rejected", "held"]).order_by("pk"))
+            for i, rejected in enumerate(bad_lots):
+                if svc.stock_on_hand(rejected) > 0 and i < len(bad_lots) - 2:
+                    try:
+                        svc.return_rejected_material(store, rejected, svc.stock_on_hand(rejected), "return" if i % 2 else "disposal",
+                                                     "Sent back to supplier" if i % 2 else "Disposed as unfit", quar)
+                    except ValidationError:
+                        pass
             try:
-                q = svc.create_quotation(sales, c, fgs[code], D("6000"), (price[code] * D(disc)).quantize(D("0.01")), today + timedelta(days=14))
-                if q.status == "needs_approval" and disc == "0.90":
-                    svc.decide_quotation(boss, q, True)
-                if q.status == "approved" and disc == "1.0":
-                    svc.convert_quotation(sales, q)
+                cnt = svc.start_count(store, fgw)
+                svc.submit_count(cnt, {l.pk: l.book_kg - (D("40") if i == 0 else D("0")) for i, l in enumerate(cnt.lines.all())})
+                svc.approve_count(boss, cnt)
             except ValidationError:
                 pass
-        complaints = [("Bags damaged in transit", "restock", "Re-bagged and checked", 200),
-                      ("Customer reported lumps in feed", "dispose", "Moisture pick-up in transit; disposed", 120),
-                      ("Short quantity claimed", "replace", "Replacement bags sent with next load", 80),
-                      ("Packing torn at stitching", "restock", "Re-stitched, released again", 160)]
-        for k, dc in enumerate(m.Dispatch.objects.order_by("pk")[:len(complaints) * 3:3]):
-            reason, decision, note, qty = complaints[k]
+            for c, code, disc in [(cust[0], "FG-RN", "1.0"), (cust[1], "FG-FB", "0.88"), (cust[2], "FG-RN", "0.90"), (cust[3], "FG-FB", "1.0"), (cust[0], "FG-FB", "0.99"), (cust[1], "FG-RN", "0.86")]:
+                try:
+                    q = svc.create_quotation(sales, c, fgs[code], D("6000"), (price[code] * D(disc)).quantize(D("0.01")), today + timedelta(days=14))
+                    if q.status == "needs_approval" and disc == "0.90":
+                        svc.decide_quotation(boss, q, True)
+                    if q.status == "approved" and disc == "1.0" and c is cust[0]:
+                        svc.convert_quotation(sales, q)
+                except ValidationError:
+                    pass
+            stamp(today - timedelta(days=1), 11)
+
+        if o["tail"] in (0, 4) and not m.SalesReturn.objects.exists():
+            complaints = [("Bags damaged in transit", "restock", "Re-bagged and checked", 200),
+                          ("Customer reported lumps in feed", "dispose", "Moisture pick-up in transit; disposed", 120),
+                          ("Short quantity claimed", "replace", "Replacement bags sent with next load", 80),
+                          ("Packing torn at stitching", "restock", "Re-stitched, released again", 160)]
+            for k, dc in enumerate(m.Dispatch.objects.order_by("pk")[:len(complaints) * 3:3]):
+                reason, decision, note, qty = complaints[k]
+                try:
+                    ln = dc.lines.first()
+                    ret = svc.register_return(sales, dc, ln.lot, D(qty), reason)
+                    if k < 3:
+                        svc.decide_return(qc, ret, decision, note, location=fgw)
+                    if k in (0, 1):
+                        svc.issue_credit_note(boss, ret)
+                except ValidationError:
+                    pass
+            # one order held for credit and one open order, so Credit control and Sales show live items
             try:
-                ln = dc.lines.first()
-                ret = svc.register_return(sales, dc, ln.lot, D(qty), reason)
-                if k < 3:
-                    svc.decide_return(qc, ret, decision, note, location=fgw)
-                if k in (0, 1):
-                    svc.issue_credit_note(boss, ret)
+                big = cust[0]
+                svc.create_sales_order(sales, big, fgs["FG-FB"], D("90000"), price["FG-FB"], customer_po="PO/BULK/2087")
+                svc.create_sales_order(sales, cust[3], fgs["FG-RN"], D("8000"), price["FG-RN"], customer_po="PO/NAN/5521")
             except ValidationError:
                 pass
-        # one order held for credit and one open order, so Credit control and Sales show live items
-        try:
-            big = cust[0]
-            svc.create_sales_order(sales, big, fgs["FG-FB"], D("90000"), price["FG-FB"], customer_po="PO/BULK/2087")
-            svc.create_sales_order(sales, cust[3], fgs["FG-RN"], D("8000"), price["FG-RN"], customer_po="PO/NAN/5521")
-        except ValidationError:
-            pass
-        # a second stock count left waiting for approval
-        try:
-            cnt = svc.start_count(store, quar)
-            svc.submit_count(cnt, {l.pk: l.book_kg - (D("120") if i == 1 else D("0")) for i, l in enumerate(cnt.lines.all())})
-        except ValidationError:
-            pass
-        m.ProductionOrder.objects.filter(batches__isnull=True, target_kg__lt=3000).delete()
-        stamp(today - timedelta(days=1), 11)
-        old = timezone.now() - timedelta(days=3)
-        m.TallyOutbox.objects.filter(queued_at__lt=old).update(status="posted", posted_at=old, tally_ref="Posted by agent", attempts=1)
-        bad = m.TallyOutbox.objects.filter(status="pending").first()
-        if bad:
-            bad.status, bad.attempts, bad.error = "failed", 2, "Ledger not found in Tally company; create the customer ledger and retry"
-            bad.save()
+            # a second stock count left waiting for approval
+            try:
+                cnt = svc.start_count(store, quar)
+                svc.submit_count(cnt, {l.pk: l.book_kg - (D("120") if i == 1 else D("0")) for i, l in enumerate(cnt.lines.all())})
+            except ValidationError:
+                pass
+            m.ProductionOrder.objects.filter(batches__isnull=True, target_kg__lt=3000).delete()
+            old = timezone.now() - timedelta(days=3)
+            m.TallyOutbox.objects.filter(queued_at__lt=old).update(status="posted", posted_at=old, tally_ref="Posted by agent", attempts=1)
+            bad = m.TallyOutbox.objects.filter(status="pending").first()
+            if bad:
+                bad.status, bad.attempts, bad.error = "failed", 2, "Ledger not found in Tally company; create the customer ledger and retry"
+                bad.save()
+            stamp(today - timedelta(days=1), 11)
+
         self.stdout.write(self.style.SUCCESS(
             f"History seeded: {m.Grn.objects.count()} receipts, {m.ProductionBatch.objects.count()} batches, "
             f"{m.Dispatch.objects.count()} dispatches, {m.Receipt.objects.count()} receipts of cash."))

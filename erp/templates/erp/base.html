@@ -2,24 +2,46 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{% block title %}Taheri ERP{% endblock %}</title>
 <style>
-:root{--red:#c8102e;--ink:#1a1a1a;--mut:#6b6b6b;--line:#e4e4e4;--bg:#f6f6f4}
-*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,Segoe UI,sans-serif;color:var(--ink);background:var(--bg);display:flex;min-height:100vh}
-nav{width:210px;background:#111;color:#ddd;padding:14px 0;flex:none}
-nav h1{font-size:15px;margin:0 16px 10px;color:#fff}nav h1 span{color:var(--red)}
-nav a{display:block;padding:7px 16px;color:#ccc;text-decoration:none}nav a:hover{background:#222;color:#fff}
-nav small{display:block;margin:12px 16px 3px;color:#777;text-transform:uppercase;font-size:11px}
-main{flex:1;padding:22px 28px;max-width:1150px}
-h2{margin:0 0 4px}p.sub{margin:0 0 16px;color:var(--mut)}
-.card{background:#fff;border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:16px;overflow-x:auto}
-.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}.tile b{display:block;font-size:22px}.tile span{color:var(--mut);font-size:12px}
-table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);font-size:13px}th{color:var(--mut)}
-input,select,textarea{padding:7px 8px;border:1px solid #ccc;border-radius:5px;font:inherit;max-width:100%}
-form p{margin:0 0 10px}form label{display:block;font-size:12px;color:var(--mut);margin-bottom:2px}
-button,.btn{background:var(--red);color:#fff;border:0;border-radius:5px;padding:8px 14px;font:inherit;cursor:pointer;text-decoration:none;display:inline-block}
-.msg{padding:10px 12px;border-radius:6px;margin-bottom:10px}.msg.success{background:#dff3e8;color:#1b7f4b}.msg.error{background:#fde0e4;color:#c8102e}.msg.warning{background:#fff1d6;color:#b26a00}
-.errorlist{color:#c8102e;margin:0 0 4px;padding-left:16px}a{color:var(--red)}
-@media print{nav,form,button,.btn,.msg{display:none!important}body{display:block;background:#fff}main{padding:0}.card{border:0}}
-@media(max-width:800px){body{display:block}nav{width:auto}.tiles{grid-template-columns:1fr 1fr}}
+:root{--red:#c8102e;--red2:#8f0a20;--ink:#1a1a1a;--mut:#6b6b6b;--line:#e8e6e1;--bg:#f4f3ef}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 "Segoe UI",system-ui,-apple-system,sans-serif;color:var(--ink);background:var(--bg);display:flex;min-height:100vh}
+nav{width:226px;background:linear-gradient(180deg,#171717,#0d0d0d);color:#ddd;padding:16px 10px;flex:none;position:sticky;top:0;height:100vh;overflow-y:auto}
+nav h1{font-size:18px;margin:2px 10px 14px;color:#fff;letter-spacing:.3px}nav h1 span{color:var(--red)}
+nav a{display:block;padding:7px 12px;margin:1px 0;color:#c9c9c9;text-decoration:none;border-radius:7px;font-size:13.5px}
+nav a:hover{background:#262626;color:#fff}
+nav a.on{background:linear-gradient(90deg,var(--red),var(--red2));color:#fff;font-weight:600}
+nav small{display:block;margin:16px 12px 4px;color:#7d7d7d;text-transform:uppercase;font-size:10.5px;letter-spacing:1.2px}
+main{flex:1;padding:26px 32px 40px;max-width:1280px;min-width:0}
+h2{margin:0 0 2px;font-size:25px;letter-spacing:-.3px}h2::after{content:"";display:block;width:44px;height:4px;border-radius:3px;background:var(--red);margin-top:6px}
+p.sub{margin:10px 0 18px;color:var(--mut)}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 20px;margin-bottom:18px;overflow-x:auto;box-shadow:0 1px 2px rgba(0,0,0,.04),0 6px 18px rgba(20,20,20,.04)}
+.fcard{border-top:4px solid var(--red)}
+.fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:2px 18px;align-items:end}
+.fgrid p{margin:0 0 12px}.fgrid .frow{display:contents}
+.factions{grid-column:1/-1;margin-top:2px}
+form label{display:block;font-size:12px;font-weight:600;color:#555;margin-bottom:4px;letter-spacing:.2px}
+input,select,textarea{width:100%;padding:9px 11px;border:1px solid #d8d6d0;border-radius:9px;font:inherit;background:#fcfcfb;transition:border .15s,box-shadow .15s}
+input:focus,select:focus,textarea:focus{outline:0;border-color:var(--red);box-shadow:0 0 0 3px rgba(200,16,46,.13);background:#fff}
+input[type=checkbox]{width:auto}
+button,.btn{background:linear-gradient(135deg,var(--red),var(--red2));color:#fff;border:0;border-radius:9px;padding:9px 18px;font:inherit;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block;box-shadow:0 3px 8px rgba(200,16,46,.25);transition:transform .1s,box-shadow .15s}
+button:hover,.btn:hover{transform:translateY(-1px);box-shadow:0 6px 14px rgba(200,16,46,.32)}
+.tcard{padding:0}.thead{display:flex;justify-content:space-between;align-items:center;padding:14px 20px;border-bottom:1px solid var(--line)}
+.thead b{font-size:15px}.count{background:#f0eeea;color:var(--mut);font-size:12px;padding:2px 10px;border-radius:99px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:10px 20px;border-bottom:1px solid #f0eeea;font-size:13px;white-space:nowrap}
+th{color:#777;font-size:11px;text-transform:uppercase;letter-spacing:.7px;background:#faf9f6;font-weight:700}
+tbody tr:nth-child(even) td,table tr:nth-child(even) td{background:#fcfbf9}
+table tr:hover td{background:#fff3f4}
+td.empty{color:#999;text-align:center;padding:30px}
+.tcard table th:first-child,.tcard table td:first-child{padding-left:20px}
+.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:600;background:#eee;color:#555}
+.pill.good{background:#dff3e8;color:#17744a}.pill.warn{background:#fff1d6;color:#a96300}.pill.bad{background:#fde0e4;color:#b10f29}.pill.info{background:#e3edf8;color:#2a5a8c}
+.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:18px}.tile{margin:0;border-left:4px solid var(--red)}.tile b{display:block;font-size:24px}.tile span{color:var(--mut);font-size:12px}
+.msg{padding:11px 14px;border-radius:10px;margin-bottom:12px;font-weight:500}.msg.success{background:#dff3e8;color:#17744a}.msg.error{background:#fde0e4;color:#b10f29}.msg.warning{background:#fff1d6;color:#a96300}
+.errorlist{color:#b10f29;margin:0 0 4px;padding-left:16px}a{color:var(--red);text-decoration:none}a:hover{text-decoration:underline}
+nav form button{box-shadow:none}
+@media print{nav,form,button,.btn,.msg{display:none!important}body{display:block;background:#fff}main{padding:0}.card{border:0;box-shadow:none}}
+@media(max-width:800px){body{display:block}nav{width:auto;height:auto;position:static}main{padding:18px 14px}.tiles{grid-template-columns:1fr 1fr}}
 </style></head><body>
 <nav><h1>Taheri <span>ERP</span></h1>
 {% if user.is_authenticated %}
@@ -36,6 +58,7 @@ button,.btn{background:var(--red);color:#fff;border:0;border-radius:5px;padding:
 <small>{{ user.username }}</small>
 <form method="post" action="{% url 'logout' %}" style="padding:0 16px">{% csrf_token %}<button style="background:#333;padding:5px 10px">Sign out</button></form>
 {% endif %}</nav>
+<script>document.querySelectorAll("nav a").forEach(a=>{const p=a.getAttribute("href");if(p===location.pathname||(p!=="/"&&location.pathname.startsWith(p)))a.classList.add("on")})</script>
 <main>
 {% for m in messages %}<div class="msg {{ m.tags }}">{{ m }}</div>{% endfor %}
 {% block content %}{% endblock %}

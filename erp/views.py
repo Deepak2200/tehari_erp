@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal
 
 from django.contrib import messages
+from django.contrib.auth.models import User
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.db.models import Count, Q, Sum
@@ -1005,14 +1006,23 @@ def supplier_returns(request):
                 forms=[form], submit="Record", sections=[{"title": "History", "headers": ["Date", "Lot", "Supplier", "Kg", "Mode", "Note"], "rows": rows}])
 
 
-# ---------------------------------------------------------------- demo data loader (empty systems only)
+# ---------------------------------------------------------------- demo data loader
 DEMO_DAYS = 60
 DEMO_STEP = 5
+DEMO_TAIL = 4
+
+
+def _demo_missing():
+    """Finishing sections that a half-finished earlier load left empty."""
+    return [n for n, ok in [("Maintenance", m.MaintenanceOrder.objects.exists()), ("Supplier bills", m.PurchaseBill.objects.exists()),
+                            ("Quotations", m.Quotation.objects.exists()), ("Customer returns", m.SalesReturn.objects.exists())] if not ok]
 
 
 @role_required()
 def demo_data(request):
-    return render(request, "erp/demo_data.html", {"empty": not m.Grn.objects.exists(), "days": DEMO_DAYS})
+    has = m.Grn.objects.exists()
+    miss = _demo_missing() if has and User.objects.filter(username="demo.purchase").exists() else []
+    return render(request, "erp/demo_data.html", {"empty": not has, "missing": miss, "days": DEMO_DAYS})
 
 
 @role_required()
@@ -1022,17 +1032,25 @@ def demo_data_step(request):
     if request.method != "POST":
         return JsonResponse({"error": "POST only"}, status=405)
     try:
-        start = int(request.POST.get("from_back", DEMO_DAYS))
+        start, tail = int(request.POST.get("from_back", DEMO_DAYS)), int(request.POST.get("tail", 0))
     except ValueError:
         return JsonResponse({"error": "bad step"}, status=400)
-    if start >= DEMO_DAYS and m.Grn.objects.exists():
+    has = m.Grn.objects.exists()
+    if tail:  # finishing parts; also used to complete a half-finished load
+        if not has or not User.objects.filter(username="demo.purchase").exists():
+            return JsonResponse({"error": "There is no demo history to complete."}, status=409)
+        call_command("seed_history", tail=tail, verbosity=0)
+        done = tail >= DEMO_TAIL
+        return JsonResponse({"done": done, "next": None if done else 0, "next_tail": None if done else tail + 1,
+                             "percent": 100 if done else 80 + tail * 5})
+    if start >= DEMO_DAYS and has:
         return JsonResponse({"error": "This system already has transactions, so demo data was not loaded."}, status=409)
-    if start < DEMO_DAYS and not m.Grn.objects.exists():
+    if start < DEMO_DAYS and not has:
         return JsonResponse({"error": "Start again from the beginning."}, status=409)
     if start >= DEMO_DAYS:
         call_command("seed_demo", verbosity=0)
     end = 0 if start == 0 else max(start - DEMO_STEP, 1)
-    call_command("seed_history", from_back=start, to_back=end, verbosity=0)
-    done = end == 0
-    return JsonResponse({"done": done, "next": None if done else end - 1 if end > 1 else 0,
-                         "percent": 100 if done else round((DEMO_DAYS - end) * 100 / DEMO_DAYS)})
+    call_command("seed_history", from_back=start, to_back=end, no_tail=True, verbosity=0)
+    if end == 0:
+        return JsonResponse({"done": False, "next": 0, "next_tail": 1, "percent": 80})
+    return JsonResponse({"done": False, "next": end - 1 if end > 1 else 0, "next_tail": 0, "percent": round((DEMO_DAYS - end) * 80 / DEMO_DAYS)})
