@@ -1,0 +1,9 @@
+{% extends "erp/base.html" %}{% block title %}Dashboard{% endblock %}
+{% block content %}
+<h2>Dashboard</h2><p class="sub">Live figures from the stock ledger and workflow queues.</p>
+<div class="tiles">{% for label, val in tiles %}<div class="card tile"><b>{{ val }}</b><span>{{ label }}</span></div>{% endfor %}</div>
+<div class="card"><b>Lots waiting for QC</b>
+<table><tr><th>Lot</th><th>Material</th><th>Supplier</th><th>Status</th></tr>
+{% for r in alerts %}<tr><td><a href="{{ r.0.1 }}">{{ r.0.0 }}</a></td><td>{{ r.1 }}</td><td>{{ r.2 }}</td><td>{{ r.3 }}</td></tr>{% empty %}<tr><td colspan="4" style="color:#888">All clear.</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

@@ -1,0 +1,8 @@
+{% extends "erp/base.html" %}{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<h2>{{ title }}</h2>{% if sub %}<p class="sub">{{ sub }}</p>{% endif %}
+{% if forms %}<div class="card"><form method="post">{% csrf_token %}
+{% for item in forms %}{% if item.management_form %}{{ item.management_form }}{% for fm in item %}<div style="border-top:1px solid #eee;padding-top:8px">{{ fm.as_p }}</div>{% endfor %}{% else %}{{ item.as_p }}{% endif %}{% endfor %}
+<button type="submit">{{ submit|default:"Save" }}</button></form></div>{% endif %}
+{% include "erp/_sections.html" %}
+{% endblock %}

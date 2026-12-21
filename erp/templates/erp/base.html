@@ -1,0 +1,37 @@
+{% load static %}<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% block title %}Taheri ERP{% endblock %}</title>
+<style>
+:root{--red:#c8102e;--ink:#1a1a1a;--mut:#6b6b6b;--line:#e4e4e4;--bg:#f6f6f4}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,Segoe UI,sans-serif;color:var(--ink);background:var(--bg);display:flex;min-height:100vh}
+nav{width:210px;background:#111;color:#ddd;padding:14px 0;flex:none}
+nav h1{font-size:15px;margin:0 16px 10px;color:#fff}nav h1 span{color:var(--red)}
+nav a{display:block;padding:7px 16px;color:#ccc;text-decoration:none}nav a:hover{background:#222;color:#fff}
+nav small{display:block;margin:12px 16px 3px;color:#777;text-transform:uppercase;font-size:11px}
+main{flex:1;padding:22px 28px;max-width:1150px}
+h2{margin:0 0 4px}p.sub{margin:0 0 16px;color:var(--mut)}
+.card{background:#fff;border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:16px;overflow-x:auto}
+.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}.tile b{display:block;font-size:22px}.tile span{color:var(--mut);font-size:12px}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);font-size:13px}th{color:var(--mut)}
+input,select,textarea{padding:7px 8px;border:1px solid #ccc;border-radius:5px;font:inherit;max-width:100%}
+form p{margin:0 0 10px}form label{display:block;font-size:12px;color:var(--mut);margin-bottom:2px}
+button,.btn{background:var(--red);color:#fff;border:0;border-radius:5px;padding:8px 14px;font:inherit;cursor:pointer;text-decoration:none;display:inline-block}
+.msg{padding:10px 12px;border-radius:6px;margin-bottom:10px}.msg.success{background:#dff3e8;color:#1b7f4b}.msg.error{background:#fde0e4;color:#c8102e}.msg.warning{background:#fff1d6;color:#b26a00}
+.errorlist{color:#c8102e;margin:0 0 4px;padding-left:16px}a{color:var(--red)}
+@media(max-width:800px){body{display:block}nav{width:auto}.tiles{grid-template-columns:1fr 1fr}}
+</style></head><body>
+<nav><h1>Taheri <span>ERP</span></h1>
+{% if user.is_authenticated %}
+<a href="{% url 'dashboard' %}">Dashboard</a>
+<small>Inbound</small><a href="{% url 'receive' %}">Gate and weighbridge</a><a href="{% url 'lots' %}">Lots</a><a href="{% url 'qc_queue' %}">QC queue</a>
+<small>Production</small><a href="{% url 'production' %}">Orders</a><a href="{% url 'batch_new' %}">New batch</a><a href="{% url 'batches' %}">Batches</a>
+<small>Sales</small><a href="{% url 'sales' %}">Sales orders</a><a href="{% url 'dispatch_new' %}">Dispatch</a><a href="{% url 'dispatches' %}">Dispatch history</a>
+<small>Control</small><a href="{% url 'stock' %}">Stock</a><a href="{% url 'trace' %}">Traceability</a><a href="{% url 'recall' %}">Recall</a><a href="{% url 'tally' %}">Tally sync</a><a href="{% url 'audit' %}">Audit trail</a>
+{% if user.is_staff %}<a href="{% url 'admin:index' %}">Admin / masters</a>{% endif %}
+<small>{{ user.username }}</small>
+<form method="post" action="{% url 'logout' %}" style="padding:0 16px">{% csrf_token %}<button style="background:#333;padding:5px 10px">Sign out</button></form>
+{% endif %}</nav>
+<main>
+{% for m in messages %}<div class="msg {{ m.tags }}">{{ m }}</div>{% endfor %}
+{% block content %}{% endblock %}
+</main></body></html>

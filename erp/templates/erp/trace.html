@@ -1,0 +1,6 @@
+{% extends "erp/base.html" %}{% block title %}Traceability{% endblock %}
+{% block content %}
+<h2>{{ title }}</h2><p class="sub">{{ sub }}</p>
+<div class="card"><form method="get"><input name="code" value="{{ code }}" placeholder="BAT-00001 or LOT-00001" size="28"> <button>Trace</button></form></div>
+{% include "erp/_sections.html" %}
+{% endblock %}

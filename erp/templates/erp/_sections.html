@@ -1,0 +1,8 @@
+{% for s in sections %}
+{% if s.link %}<p><a class="btn" href="{{ s.link.0 }}">{{ s.link.1 }}</a></p>{% endif %}
+{% if s.headers %}<div class="card">{% if s.title %}<b>{{ s.title }}</b>{% endif %}
+<table><tr>{% for h in s.headers %}<th>{{ h }}</th>{% endfor %}</tr>
+{% for row in s.rows %}<tr>{% for c in row %}<td>{% if c.url %}<a href="{{ c.url }}">{{ c.text }}</a>{% else %}{{ c.text }}{% endif %}</td>{% endfor %}</tr>
+{% empty %}<tr><td colspan="{{ s.headers|length }}" style="color:#888">Nothing to show.</td></tr>{% endfor %}
+</table></div>{% endif %}
+{% endfor %}

@@ -1,0 +1,214 @@
+"""Business operations. All state changes go through here so rules are enforced in one place."""
+from decimal import Decimal
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.db.models import Sum
+from django.utils import timezone
+
+from . import models as m
+
+D = Decimal
+
+
+def stock_on_hand(lot, location=None):
+    qs = m.StockLedger.objects.filter(lot=lot)
+    if location:
+        qs = qs.filter(location=location)
+    return qs.aggregate(t=Sum("qty_kg"))["t"] or D("0")
+
+
+def _post(lot, location, qty, txn, src, user):
+    return m.StockLedger.objects.create(lot=lot, location=location, qty_kg=qty, txn_type=txn, src_doc=src, user=user)
+
+
+# ---------------------------------------------------------------- inbound
+@transaction.atomic
+def receive_material(user, *, supplier, item, vehicle_reg, driver, gross_kg, tare_kg, location, po=None, supplier_batch=""):
+    """Gate-in -> weighment -> GRN -> lot in QUARANTINE -> stock receipt."""
+    if not supplier.approved or supplier.kind != "supplier":
+        raise ValidationError("Supplier is not approved.")
+    if item.item_type != "raw":
+        raise ValidationError("Only raw materials can be received through gate entry.")
+    if po:
+        if po.status not in ("approved", "partial"):
+            raise ValidationError(f"{po.doc_no} is not open for receipt (status: {po.status}).")
+        if po.supplier_id != supplier.id:
+            raise ValidationError("PO belongs to a different supplier.")
+    vehicle, _ = m.Vehicle.objects.get_or_create(reg_no=vehicle_reg.strip().upper())
+    gp = m.GatePass.objects.create(direction="in", vehicle=vehicle, driver_name=driver, party=supplier,
+                                   ref_doc=po.doc_no if po else "")
+    w = m.Weighment(gate_pass=gp, gross_kg=D(gross_kg), tare_kg=D(tare_kg))
+    w.save()
+    lot = m.Lot.objects.create(item=item, origin="receipt", supplier=supplier, po=po, weighment=w,
+                               supplier_batch=supplier_batch, qc_status="quarantine")
+    grn = m.Grn.objects.create(po=po, weighment=w, lot=lot, received_kg=w.net_kg)
+    _post(lot, location, w.net_kg, "receipt", grn.doc_no, user)
+    if po:
+        line = po.lines.filter(item=item).first()
+        if line:
+            line.received_kg += w.net_kg
+            line.save(update_fields=["received_kg"])
+        po.status = "closed" if all(l.received_kg >= l.qty_kg for l in po.lines.all()) else "partial"
+        po.save(update_fields=["status"])
+    return grn
+
+
+# ---------------------------------------------------------------- quality
+def evaluate(spec, readings):
+    results = []
+    for p in spec.parameters.all():
+        if p.parameter not in readings or readings[p.parameter] in (None, ""):
+            raise ValidationError(f"Missing reading: {p.parameter}")
+        v = D(str(readings[p.parameter]))
+        ok = True
+        if p.min_value is not None and v < p.min_value:
+            ok = False
+        if p.max_value is not None:
+            ok = ok and (v < p.max_value if p.max_exclusive else v <= p.max_value)
+        results.append((p, v, ok))
+    return results
+
+
+def spec_for(lot):
+    stage = "incoming" if lot.origin == "receipt" else "finished"
+    spec = m.Spec.objects.filter(item=lot.item, stage=stage, active=True).order_by("-version").first()
+    if not spec:
+        raise ValidationError(f"No active {stage} specification for {lot.item.name}.")
+    return spec
+
+
+@transaction.atomic
+def record_inspection(user, lot, readings, decision, sample_id="", reason=""):
+    """QC decision. A lot that fails any parameter can never be released."""
+    if lot.qc_status in ("released", "rejected"):
+        raise ValidationError(f"{lot.lot_no} is already {lot.qc_status}.")
+    if decision not in ("release", "hold", "reject"):
+        raise ValidationError("Unknown decision.")
+    spec = spec_for(lot)
+    results = evaluate(spec, readings)
+    if decision == "release" and not all(ok for _, _, ok in results):
+        raise ValidationError("Cannot release: one or more parameters are outside specification.")
+    if decision in ("hold", "reject") and not reason.strip():
+        raise ValidationError("A reason is required to hold or reject a lot.")
+    insp = m.Inspection.objects.create(lot=lot, spec=spec, sample_id=sample_id, inspector=user, decision=decision, reason=reason)
+    for p, v, ok in results:
+        m.InspectionResult.objects.create(inspection=insp, parameter=p.parameter, measured=v, unit=p.unit, passed=ok)
+    lot.qc_status = {"release": "released", "hold": "held", "reject": "rejected"}[decision]
+    lot.save(update_fields=["qc_status"])
+    return insp
+
+
+# ---------------------------------------------------------------- production
+@transaction.atomic
+def create_batch(user, order, consumption, *, output_kg, reject_kg, location):
+    """consumption: list of (lot, qty_kg). Issues stock, creates output lot (quarantine) and genealogy links."""
+    recipe = order.recipe
+    if recipe.status != "approved":
+        raise ValidationError("Recipe is not approved.")
+    if not consumption:
+        raise ValidationError("Select at least one source lot.")
+    output_kg, reject_kg = D(output_kg), D(reject_kg)
+    batch = m.ProductionBatch.objects.create(order=order)
+    total_in = D("0")
+    for lot, qty in consumption:
+        qty = D(qty)
+        if qty <= 0:
+            raise ValidationError("Quantities must be positive.")
+        if lot.item.item_type != "raw":
+            raise ValidationError(f"{lot.lot_no} is not a raw material lot.")
+        if stock_on_hand(lot) < qty:
+            raise ValidationError(f"{lot.lot_no}: only {stock_on_hand(lot)} kg available.")
+        m.BatchConsumption.objects.create(batch=batch, lot=lot, qty_kg=qty)  # raises if lot not released
+        _post(lot, location, -qty, "prod_issue", batch.batch_no, user)
+        total_in += qty
+    loss = total_in - output_kg - reject_kg
+    if loss < 0:
+        raise ValidationError("Output plus rejects exceed input; check the weights.")
+    out_lot = m.Lot.objects.create(item=recipe.product, origin="production", qc_status="quarantine")
+    _post(out_lot, location, output_kg, "prod_output", batch.batch_no, user)
+    bag = recipe.product.bag_kg
+    bags = int(output_kg // bag)
+    loss_pct = (loss / total_in * 100).quantize(D("0.01"))
+    flagged = abs(loss_pct - recipe.expected_loss_pct) > recipe.loss_tolerance_pct
+    batch.output_lot, batch.input_kg, batch.output_kg, batch.reject_kg = out_lot, total_in, output_kg, reject_kg
+    batch.process_loss_kg, batch.bags, batch.loose_kg = loss, bags, output_kg - bags * bag
+    batch.variance_flag = flagged
+    batch.variance_note = f"Loss {loss_pct}% vs expected {recipe.expected_loss_pct}% (±{recipe.loss_tolerance_pct})" if flagged else ""
+    batch.save()
+    if order.status == "planned":
+        order.status = "running"
+        order.save(update_fields=["status"])
+    return batch
+
+
+# ---------------------------------------------------------------- dispatch
+@transaction.atomic
+def dispatch_goods(user, so, lines, *, vehicle_reg, driver, tare_kg, gross_kg, location):
+    """lines: list of (lot, bags). Weighbridge net must equal bags x bag weight."""
+    if so.status in ("closed", "cancelled"):
+        raise ValidationError("Sales order is not open.")
+    vehicle, _ = m.Vehicle.objects.get_or_create(reg_no=vehicle_reg.strip().upper())
+    gp = m.GatePass.objects.create(direction="out", vehicle=vehicle, driver_name=driver, party=so.customer, ref_doc=so.doc_no)
+    w = m.Weighment(gate_pass=gp, gross_kg=D(gross_kg), tare_kg=D(tare_kg))
+    w.save()
+    dc = m.Dispatch.objects.create(so=so, gate_pass=gp, weighment=w)
+    total_kg, amount = D("0"), D("0")
+    for lot, bags in lines:
+        if lot.origin != "production":
+            raise ValidationError(f"{lot.lot_no} is not a finished-goods lot.")
+        qty = lot.item.bag_kg * bags
+        if stock_on_hand(lot) < qty:
+            raise ValidationError(f"{lot.lot_no}: only {stock_on_hand(lot)} kg in stock.")
+        sol = so.lines.filter(item=lot.item).first()
+        if not sol:
+            raise ValidationError(f"{lot.item.name} is not on {so.doc_no}.")
+        if sol.dispatched_kg + qty > sol.qty_kg:
+            raise ValidationError(f"Dispatch exceeds ordered quantity for {lot.item.name}.")
+        m.DispatchLine.objects.create(dispatch=dc, lot=lot, bags=bags, qty_kg=qty)  # raises if not released
+        _post(lot, location, -qty, "dispatch", dc.doc_no, user)
+        sol.dispatched_kg += qty
+        sol.save(update_fields=["dispatched_kg"])
+        total_kg += qty
+        amount += qty * sol.rate_per_kg
+    if w.net_kg != total_kg:
+        raise ValidationError(f"Weighbridge net {w.net_kg} kg differs from loaded {total_kg} kg; needs an authorised correction.")
+    so.status = "closed" if all(l.dispatched_kg >= l.qty_kg for l in so.lines.all()) else "partial"
+    so.save(update_fields=["status"])
+    dc.invoice_no = m.next_doc_no("INV")
+    dc.save(update_fields=["invoice_no"])
+    gp.out_time = timezone.now()
+    gp.save(update_fields=["out_time"])
+    m.TallyOutbox.objects.create(
+        erp_doc_type="dispatch", erp_doc_id=dc.pk, voucher_type="Sales",
+        payload={"invoice_no": dc.invoice_no, "date": timezone.localdate().isoformat(), "customer": so.customer.name,
+                 "customer_ledger": so.customer.tally_ledger_ref or so.customer.name, "amount": str(amount.quantize(D("0.01"))),
+                 "narration": f"{dc.doc_no} / {so.doc_no}",
+                 "lines": [{"item": l.lot.item.name, "qty_kg": str(l.qty_kg), "lot": l.lot.lot_no} for l in dc.lines.all()]})
+    return dc
+
+
+# ---------------------------------------------------------------- traceability and recall
+def trace_back(batch):
+    return [(c.lot, c.qty_kg) for c in batch.consumption.select_related("lot", "lot__supplier")]
+
+
+def trace_forward(lot):
+    """Supplier lot -> batches that consumed it -> dispatches of those batches."""
+    out = []
+    for c in lot.consumed_in.select_related("batch", "batch__output_lot"):
+        b = c.batch
+        sent = m.DispatchLine.objects.filter(lot=b.output_lot).select_related("dispatch", "dispatch__so__customer")
+        out.append((b, list(sent)))
+    return out
+
+
+@transaction.atomic
+def recall_batch(user, batch, reason):
+    """Hold the batch's output lot and report every dispatch that contains it."""
+    if not reason.strip():
+        raise ValidationError("A reason is required.")
+    lot = batch.output_lot
+    lot.qc_status = "held"
+    lot.save(update_fields=["qc_status"])
+    return list(m.DispatchLine.objects.filter(lot=lot).select_related("dispatch", "dispatch__so__customer"))

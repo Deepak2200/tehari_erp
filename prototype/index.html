@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Taheri ERP – Core Flow Prototype</title>
+<style>
+:root{--red:#c8102e;--ink:#1a1a1a;--mut:#6b6b6b;--line:#e4e4e4;--bg:#f6f6f4;--ok:#1b7f4b;--warn:#b26a00;--bad:#c8102e}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,Segoe UI,sans-serif;color:var(--ink);background:var(--bg);display:flex;min-height:100vh}
+nav{width:220px;background:#111;color:#ddd;padding:14px 0;flex:none}
+nav h1{font-size:15px;margin:0 16px 12px;color:#fff}nav h1 span{color:var(--red)}
+nav a{display:block;padding:8px 16px;color:#ccc;text-decoration:none;cursor:pointer;border-left:3px solid transparent}
+nav a:hover{background:#1e1e1e}nav a.on{background:#222;border-color:var(--red);color:#fff}
+nav small{display:block;margin:14px 16px 4px;color:#777;text-transform:uppercase;font-size:11px}
+main{flex:1;padding:22px 28px;max-width:1100px}
+h2{margin:0 0 4px}p.sub{margin:0 0 18px;color:var(--mut)}
+.card{background:#fff;border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:16px}
+.grid{display:grid;gap:12px}.g4{grid-template-columns:repeat(4,1fr)}.g3{grid-template-columns:repeat(3,1fr)}.g2{grid-template-columns:1fr 1fr}
+.kpi b{display:block;font-size:24px}.kpi span{color:var(--mut);font-size:12px}
+label{display:block;font-size:12px;color:var(--mut);margin-bottom:3px}
+input,select{width:100%;padding:7px 8px;border:1px solid #ccc;border-radius:5px;font:inherit}
+button{background:var(--red);color:#fff;border:0;border-radius:5px;padding:8px 14px;font:inherit;cursor:pointer}
+button.alt{background:#fff;color:var(--ink);border:1px solid #bbb}button:disabled{opacity:.4;cursor:not-allowed}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);font-size:13px}th{color:var(--mut);font-weight:600}
+.tag{padding:2px 8px;border-radius:10px;font-size:12px;font-weight:600}
+.Quarantine,.Pending{background:#fff1d6;color:var(--warn)}.Released{background:#dff3e8;color:var(--ok)}.Rejected{background:#fde0e4;color:var(--bad)}.Consumed{background:#eee;color:#555}
+.res{padding:10px;border-radius:6px;margin-top:10px;font-weight:600}.res.ok{background:#dff3e8;color:var(--ok)}.res.no{background:#fde0e4;color:var(--bad)}
+.hint{color:var(--mut);font-size:12px}.row{display:flex;gap:10px;align-items:end;flex-wrap:wrap}
+ul.tree{margin:6px 0 0;padding-left:18px}
+.mod{margin-bottom:14px}.mod h3{font-size:14px;margin:0 0 4px}.mod span{display:inline-block;background:#fff;border:1px solid var(--line);border-radius:4px;padding:2px 7px;margin:2px;font-size:12px}
+</style></head><body>
+<nav><h1>Taheri <span>ERP</span></h1>
+<small>Core flow (working)</small>
+<a data-s="dash">Dashboard</a><a data-s="gate">1. Gate &amp; Weighbridge</a><a data-s="qc">2. QC Inspection</a>
+<a data-s="prod">3. Production Batch</a><a data-s="fgqc">4. Finished Batch Release</a><a data-s="disp">5. Dispatch</a><a data-s="trace">6. Traceability</a>
+<small>Reference</small><a data-s="dir">All 107 screens</a>
+</nav><main id="m"></main>
+<script>
+const SUP=["Parle (Bhiwandi)","ITC Limited (Pune)","Nestlé (Ahmednagar)","Ferrero (Baramati)","Monginis (Thane)"];
+const MAT=["Biscuit waste","Wafer waste","Chocolate residue","Noodle waste","Mixed food residue"];
+const CUST=["Hindustan Feeds","Kanhaiyya Agro","JaiHind Feeds","Nandan Dairy"];
+const PROD={ReNourish:{fat:8,prot:10,fib:10},FatBoost:{fat:14,prot:0,fib:0}};
+const S={lots:[
+ {id:"LOT-0001",sup:SUP[0],mat:MAT[0],net:12400,st:"Released",veh:"MH42 AB 1204"},
+ {id:"LOT-0002",sup:SUP[1],mat:MAT[1],net:9800,st:"Released",veh:"MH12 CD 7781"},
+ {id:"LOT-0003",sup:SUP[2],mat:MAT[3],net:11100,st:"Quarantine",veh:"MH42 EF 9090"}],
+ batches:[],disp:[],ln:3,bn:0,dn:0};
+const $=s=>document.querySelector(s),v=id=>$("#"+id).value;
+const tag=s=>`<span class="tag ${s}">${s}</span>`;
+const opt=a=>a.map(x=>`<option>${x}</option>`).join("");
+const kg=n=>Number(n).toLocaleString("en-IN")+" kg";
+function go(s){document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("on",a.dataset.s==s));$("#m").innerHTML=V[s]();(I[s]||(()=>{}))()}
+document.querySelectorAll("nav a").forEach(a=>a.onclick=()=>go(a.dataset.s));
+const V={},I={};
+
+V.dash=()=>{const t=(f)=>S.lots.filter(f).reduce((a,l)=>a+l.net,0);
+ const fg=S.batches.filter(b=>b.st=="Released").reduce((a,b)=>a+b.bags*40-b.disp*40,0);
+ return `<h2>Management Dashboard</h2><p class="sub">Live from the flow you run in the other screens.</p>
+ <div class="grid g4"><div class="card kpi"><b>${(t(l=>1)/1000).toFixed(1)} MT</b><span>Received to date</span></div>
+ <div class="card kpi"><b>${(t(l=>l.st=="Quarantine")/1000).toFixed(1)} MT</b><span>In quarantine (awaiting QC)</span></div>
+ <div class="card kpi"><b>${S.batches.length}</b><span>Production batches</span></div>
+ <div class="card kpi"><b>${fg} kg</b><span>Released FG in stock</span></div></div>
+ <div class="card"><b>Alerts</b><ul>${S.lots.filter(l=>l.st=="Quarantine").map(l=>`<li>${l.id} (${l.mat}) pending QC inspection</li>`).join("")||"<li>None</li>"}
+ ${S.batches.filter(b=>b.st=="Pending").map(b=>`<li>${b.id} finished batch pending QC release</li>`).join("")}</ul></div>
+ <div class="card hint">Suggested walk-through: Gate → QC (release LOT-0003 or a new lot) → Production → Finished Release → Dispatch → Traceability.</div>`};
+
+V.gate=()=>`<h2>Gate Entry &amp; Weighbridge</h2><p class="sub">Inbound vehicle → gross → tare → net → GRN → lot created in quarantine.</p>
+<div class="card"><div class="grid g3">
+<div><label>Supplier</label><select id="g_s">${opt(SUP)}</select></div>
+<div><label>Material</label><select id="g_m">${opt(MAT)}</select></div>
+<div><label>Vehicle no.</label><input id="g_v" value="MH42 XX 0001"></div>
+<div><label>Gross weight (kg)</label><input id="g_g" type="number" value="18500"></div>
+<div><label>Tare weight (kg)</label><input id="g_t" type="number" value="6200"></div>
+<div><label>Net weight (kg)</label><input id="g_n" disabled></div></div>
+<p class="hint">Manual entry in phase 1; the net is calculated and locked after save.</p>
+<button id="g_b">Save &amp; generate GRN</button><div id="g_r"></div></div>
+<div class="card"><b>Recent receipts</b>${lotTable()}</div>`;
+I.gate=()=>{const c=()=>{const n=v("g_g")-v("g_t");$("#g_n").value=n>0?n:"";$("#g_b").disabled=!(n>0)};
+ ["g_g","g_t"].forEach(i=>$("#"+i).oninput=c);c();
+ $("#g_b").onclick=()=>{const l={id:"LOT-"+String(++S.ln).padStart(4,"0"),sup:v("g_s"),mat:v("g_m"),net:+v("g_n"),st:"Quarantine",veh:v("g_v")};S.lots.push(l);go("gate");
+  $("#g_r").innerHTML=`<div class="res ok">GRN created: ${l.id}, ${kg(l.net)} placed in Quarantine. Sent to QC queue.</div>`}};
+const lotTable=()=>`<table><tr><th>Lot</th><th>Supplier</th><th>Material</th><th>Net</th><th>Vehicle</th><th>Status</th></tr>${[...S.lots].reverse().map(l=>`<tr><td>${l.id}</td><td>${l.sup}</td><td>${l.mat}</td><td>${kg(l.net)}</td><td>${l.veh}</td><td>${tag(l.st)}</td></tr>`).join("")}</table>`;
+
+const specField=(id,lab,val)=>`<div><label>${lab}</label><input id="${id}" type="number" step="0.1" value="${val}"></div>`;
+V.qc=()=>{const q=S.lots.filter(l=>l.st=="Quarantine");
+ return `<h2>Incoming QC Inspection</h2><p class="sub">Only QC can release a lot. Production cannot issue quarantined stock.</p>
+ <div class="card">${q.length?`<label>Lot awaiting inspection</label><select id="q_l">${q.map(l=>`<option value="${l.id}">${l.id} – ${l.mat} – ${l.sup}</option>`).join("")}</select>
+ <div class="grid g3" style="margin-top:10px">${specField("q_mo","Moisture % (max 14)",11.5)}${specField("q_sa","Sand/silica % (max 2)",1.2)}${specField("q_af","Aflatoxin ppb (&lt;20)",12)}</div>
+ <p class="hint">Illustrative limits; actual specs come from the Specification Master, confirmed with QC.</p>
+ <div class="row"><button id="q_e">Evaluate</button></div><div id="q_r"></div>`:"<p>No lots pending inspection.</p>"}</div>
+ <div class="card"><b>All lots</b>${lotTable()}</div>`};
+I.qc=()=>{if(!$("#q_e"))return;$("#q_e").onclick=()=>{const f=[];
+ if(+v("q_mo")>14)f.push("moisture above 14%");if(+v("q_sa")>2)f.push("sand/silica above 2%");if(+v("q_af")>=20)f.push("aflatoxin ≥ 20 ppb");
+ const ok=!f.length;$("#q_r").innerHTML=`<div class="res ${ok?"ok":"no"}">${ok?"All parameters within specification.":"Fails: "+f.join(", ")}</div>
+ <div class="row" style="margin-top:8px"><button id="q_ok" ${ok?"":"disabled"}>Release lot</button><button class="alt" id="q_no">Reject lot</button></div>`;
+ const set=s=>{S.lots.find(l=>l.id==v("q_l")).st=s;go("qc")};$("#q_ok").onclick=()=>set("Released");$("#q_no").onclick=()=>set("Rejected")}};
+
+V.prod=()=>{const r=S.lots.filter(l=>l.st=="Released");
+ return `<h2>Production Batch</h2><p class="sub">Issue released lots against a recipe. Batch genealogy is recorded automatically.</p>
+ <div class="card"><div class="grid g3"><div><label>Product</label><select id="p_p">${opt(Object.keys(PROD))}</select></div>
+ <div><label>Planned output (40 kg bags)</label><input id="p_b" type="number" value="200"></div>
+ <div><label>Actual process loss %</label><input id="p_l" type="number" value="4"></div></div>
+ <label style="margin-top:10px">Issue from released lots (kg to use)</label>
+ <table>${r.map(l=>`<tr><td><input type="checkbox" class="p_c" value="${l.id}"></td><td>${l.id} · ${l.mat} · ${l.sup}</td><td>${kg(l.net)} available</td></tr>`).join("")||"<tr><td>No released lots. Release a lot in QC first.</td></tr>"}</table>
+ <p class="hint">Selected lots are consumed fully in this demo. Real system issues partial quantities per recipe %.</p>
+ <button id="p_go">Create batch</button><div id="p_r"></div></div>
+ <div class="card"><b>Batches</b>${batchTable()}</div>`};
+const batchTable=()=>`<table><tr><th>Batch</th><th>Product</th><th>Bags</th><th>Input</th><th>Yield</th><th>Source lots</th><th>Status</th></tr>${[...S.batches].reverse().map(b=>`<tr><td>${b.id}</td><td>${b.prod}</td><td>${b.bags}</td><td>${kg(b.inp)}</td><td>${b.y}%</td><td>${b.lots.join(", ")}</td><td>${tag(b.st)}</td></tr>`).join("")}</table>`;
+I.prod=()=>{$("#p_go").onclick=()=>{const ids=[...document.querySelectorAll(".p_c:checked")].map(c=>c.value);
+ if(!ids.length){$("#p_r").innerHTML='<div class="res no">Select at least one released lot.</div>';return}
+ const inp=ids.reduce((a,i)=>a+S.lots.find(l=>l.id==i).net,0),out=inp*(1-v("p_l")/100),bags=Math.min(+v("p_b"),Math.floor(out/40));
+ ids.forEach(i=>S.lots.find(l=>l.id==i).st="Consumed");
+ S.batches.push({id:"BAT-"+String(++S.bn).padStart(4,"0"),prod:v("p_p"),bags,inp,y:(bags*40/inp*100).toFixed(1),lots:ids,st:"Pending",disp:0,cust:[]});go("prod")}};
+
+V.fgqc=()=>{const p=S.batches.filter(b=>b.st=="Pending");
+ return `<h2>Finished Batch Release</h2><p class="sub">FG stays blocked for sale until QC approves. Release generates the COA.</p>
+ <div class="card">${p.length?`<label>Batch</label><select id="f_b">${p.map(b=>`<option value="${b.id}">${b.id} – ${b.prod}</option>`).join("")}</select>
+ <div class="grid g3" style="margin-top:10px">${specField("f_fa","Fat %",8.4)}${specField("f_pr","Crude protein %",10.2)}${specField("f_fi","Fibre %",10)}${specField("f_mo","Moisture % (max 11)",10.8)}${specField("f_sa","Sand/silica % (max 2)",1.5)}${specField("f_af","Aflatoxin ppb (&lt;20)",9)}</div>
+ <p class="hint">FatBoost: set fat to 14+. Targets from the brochure; to be confirmed with QC.</p>
+ <button id="f_e">Evaluate</button><div id="f_r"></div>`:"<p>No batches pending release.</p>"}</div><div class="card"><b>Batches</b>${batchTable()}</div>`};
+I.fgqc=()=>{if(!$("#f_e"))return;$("#f_e").onclick=()=>{const b=S.batches.find(x=>x.id==v("f_b")),sp=PROD[b.prod],f=[];
+ if(+v("f_fa")<sp.fat)f.push(`fat below ${sp.fat}%`);if(+v("f_pr")<sp.prot)f.push(`protein below ${sp.prot}%`);if(+v("f_fi")<sp.fib)f.push(`fibre below ${sp.fib}%`);
+ if(+v("f_mo")>11)f.push("moisture above 11%");if(+v("f_sa")>2)f.push("sand/silica above 2%");if(+v("f_af")>=20)f.push("aflatoxin ≥ 20 ppb");
+ const ok=!f.length;$("#f_r").innerHTML=`<div class="res ${ok?"ok":"no"}">${ok?"Meets "+b.prod+" specification. COA can be issued.":"Fails: "+f.join(", ")}</div>
+ <div class="row" style="margin-top:8px"><button id="f_ok" ${ok?"":"disabled"}>Release &amp; issue COA</button><button class="alt" id="f_no">Reject batch</button></div>`;
+ $("#f_ok").onclick=()=>{b.st="Released";go("fgqc")};$("#f_no").onclick=()=>{b.st="Rejected";go("fgqc")}}};
+
+V.disp=()=>{const r=S.batches.filter(b=>b.st=="Released"&&b.bags>b.disp);
+ return `<h2>Dispatch</h2><p class="sub">Only QC-released batches can be loaded. Stock updates on confirmed dispatch.</p>
+ <div class="card">${r.length?`<div class="grid g3"><div><label>Customer</label><select id="d_c">${opt(CUST)}</select></div>
+ <div><label>Batch</label><select id="d_b">${r.map(b=>`<option value="${b.id}">${b.id} · ${b.prod} · ${b.bags-b.disp} bags left</option>`).join("")}</select></div>
+ <div><label>Bags loaded</label><input id="d_n" type="number" value="100"></div>
+ <div><label>Vehicle tare (kg)</label><input id="d_t" type="number" value="7000"></div>
+ <div><label>Vehicle gross (kg)</label><input id="d_g" type="number" value="11000"></div>
+ <div><label>Weight check</label><input id="d_w" disabled></div></div>
+ <button id="d_go" style="margin-top:10px">Confirm dispatch</button><div id="d_r"></div>`:"<p>No released finished stock. Release a batch first.</p>"}</div>
+ <div class="card"><b>Dispatches</b><table><tr><th>Doc</th><th>Customer</th><th>Batch</th><th>Bags</th></tr>${S.disp.map(d=>`<tr><td>${d.id}</td><td>${d.cust}</td><td>${d.b}</td><td>${d.n}</td></tr>`).join("")}</table></div>`};
+I.disp=()=>{if(!$("#d_go"))return;const c=()=>{const net=v("d_g")-v("d_t"),exp=v("d_n")*40;$("#d_w").value=net==exp?`OK (${net} kg)`:`Mismatch: weighed ${net}, bags ${exp}`};
+ ["d_g","d_t","d_n"].forEach(i=>$("#"+i).oninput=c);c();
+ $("#d_go").onclick=()=>{const b=S.batches.find(x=>x.id==v("d_b")),n=+v("d_n");
+  if(n>b.bags-b.disp){$("#d_r").innerHTML='<div class="res no">Exceeds available stock.</div>';return}
+  if(v("d_g")-v("d_t")!=n*40){$("#d_r").innerHTML='<div class="res no">Outbound weight differs from bag count. Needs authorised correction.</div>';return}
+  b.disp+=n;b.cust.push(v("d_c"));S.disp.push({id:"DC-"+String(++S.dn).padStart(4,"0"),cust:v("d_c"),b:b.id,n});go("disp")}};
+
+V.trace=()=>`<h2>Traceability &amp; Recall Support</h2><p class="sub">Trace a finished batch back to suppliers and forward to customers.</p>
+<div class="card"><div class="row"><div style="min-width:240px"><label>Batch</label><select id="t_b">${S.batches.map(b=>`<option>${b.id}</option>`).join("")||"<option>(none yet)</option>"}</select></div><button id="t_go">Trace</button></div><div id="t_r"></div></div>`;
+I.trace=()=>{$("#t_go").onclick=()=>{const b=S.batches.find(x=>x.id==v("t_b"));if(!b)return;
+ $("#t_r").innerHTML=`<p><b>${b.id}</b> · ${b.prod} · ${b.bags} bags · ${tag(b.st)}</p><b>Upstream (supplier lots)</b><ul class="tree">${b.lots.map(i=>{const l=S.lots.find(x=>x.id==i);return `<li>${l.id}: ${l.mat} from ${l.sup}, ${kg(l.net)}, vehicle ${l.veh}</li>`}).join("")}</ul>
+ <b>Downstream (customers)</b><ul class="tree">${S.disp.filter(d=>d.b==b.id).map(d=>`<li>${d.id}: ${d.cust}, ${d.n} bags</li>`).join("")||"<li>Not yet dispatched</li>"}</ul>
+ <div class="row" style="margin-top:8px"><button class="alt" onclick="alert('Prototype: this would place all listed lots and undispatched stock on hold.')">Place affected lots on hold</button></div>`}};
+
+const DIR={"Access & Admin (9)":["Login/2FA","Management dashboard","My approvals","Notifications","Users","Roles & permissions","Approval workflow designer","Audit trail","System settings"],
+"Master Data (11)":["Company/plants/locations","Item master","UoM & conversions","Supplier master","Customer master","Transporter & vehicle","Price lists & freight","Tax mapping","Ledger/Tally mapping","Cost centres","Reason codes"],
+"Procurement (11)":["Supplier onboarding","Material availability","Pickup planner","Purchase requisition","Quotation comparison","Purchase/collection order","PO tracker","Transport & collection tracker","Supplier claims & returns","Purchase bill verification","Supplier ledger"],
+"Gate & Receiving (6)":["Gate entry","Weighbridge console","GRN","Quantity reconciliation","Storage assignment","Receiving dashboard"],
+"Inventory (9)":["Stock overview","Lot detail","Stock movements","Reservations","Replenishment & alerts","Physical count","Adjustment approval","Packaging & scrap","Stock ledger & valuation"],
+"Production (14)":["Planning board","Recipe list","Recipe editor","Material feasibility","Production orders","Batch cockpit","Material issue","Process stage entry","WIP & genealogy","Yield reconciliation","Rework & rejects","Packing & FG receipt","Performance","Closure & costing"],
+"Quality (9)":["Incoming queue","Inspection entry","Specification master","In-process QC","Finished release & COA","NCR & CAPA","Recall & traceability","Lab & calibration","QC dashboard"],
+"Sales (9)":["Enquiries","Quotation","Sales order","Credit control","Allocation & fulfilment","Returns & complaints","Customer statement","Customer 360","Sales dashboard"],
+"Dispatch (6)":["Dispatch planner","Picking & loading","Outbound weighment","Delivery documents","Delivery & freight tracker","Dispatch closure"],
+"Maintenance (7)":["Asset register","Preventive maintenance","Breakdown log","Spares","Shift allocation","Safety records","Maintenance dashboard"],
+"Finance & Tally (13)":["Finance dashboard","Payables","Receivables","Payment references","Expenses","Manufacturing cost","Profitability","Financial approvals","Tally sync queue","Sync error resolution","Reconciliation","Connector settings","Amendments/reversals"],
+"Reports (3)":["Report centre","Sustainability dashboard","Alert rules"]};
+V.dir=()=>`<h2>Full Screen Directory</h2><p class="sub">Screens outside the working flow are listed for scoping.</p>`+Object.entries(DIR).map(([k,a])=>`<div class="mod"><h3>${k}</h3>${a.map(x=>`<span>${x}</span>`).join("")}</div>`).join("");
+go("dash");
+</script></body></html>

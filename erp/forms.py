@@ -1,0 +1,90 @@
+from decimal import Decimal
+
+from django import forms
+
+from . import models as m
+
+
+class ReceiveForm(forms.Form):
+    supplier = forms.ModelChoiceField(m.Party.objects.filter(kind="supplier", approved=True, active=True))
+    po = forms.ModelChoiceField(m.PurchaseOrder.objects.filter(status__in=["approved", "partial"]), required=False, label="Purchase order")
+    item = forms.ModelChoiceField(m.Item.objects.filter(item_type="raw", active=True), label="Material")
+    vehicle_reg = forms.CharField(max_length=20, label="Vehicle no.")
+    driver = forms.CharField(max_length=80, required=False)
+    supplier_batch = forms.CharField(max_length=40, required=False)
+    gross_kg = forms.DecimalField(min_value=Decimal("0.001"), decimal_places=3, label="Gross weight (kg)")
+    tare_kg = forms.DecimalField(min_value=Decimal("0"), decimal_places=3, label="Tare weight (kg)")
+    location = forms.ModelChoiceField(m.Location.objects.filter(kind__in=["quarantine", "warehouse"]), label="Store in")
+
+
+class InspectionForm(forms.Form):
+    """Fields are built from the lot's active specification."""
+    sample_id = forms.CharField(max_length=30, required=False)
+    decision = forms.ChoiceField(choices=m.Inspection.DECISIONS)
+    reason = forms.CharField(widget=forms.Textarea(attrs={"rows": 2}), required=False, help_text="Required for hold/reject")
+
+    def __init__(self, spec, *a, **k):
+        super().__init__(*a, **k)
+        self.spec = spec
+        params = {}
+        for p in spec.parameters.all():
+            rng = []
+            if p.min_value is not None:
+                rng.append(f"min {p.min_value.normalize():f}")
+            if p.max_value is not None:
+                rng.append(("below " if p.max_exclusive else "max ") + f"{p.max_value.normalize():f}")
+            params[f"p_{p.parameter}"] = forms.DecimalField(label=f"{p.parameter} ({p.unit}; {', '.join(rng)})", decimal_places=3)
+        # parameters first
+        self.fields = {**params, **self.fields}
+
+    def readings(self):
+        return {k[2:]: v for k, v in self.cleaned_data.items() if k.startswith("p_")}
+
+
+class ProductionOrderForm(forms.ModelForm):
+    class Meta:
+        model = m.ProductionOrder
+        fields = ["recipe", "target_kg"]
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.fields["recipe"].queryset = m.Recipe.objects.filter(status="approved")
+
+
+class BatchForm(forms.Form):
+    order = forms.ModelChoiceField(m.ProductionOrder.objects.filter(status__in=["planned", "running"]))
+    output_kg = forms.DecimalField(min_value=Decimal("0.001"), decimal_places=3, label="Output (kg)")
+    reject_kg = forms.DecimalField(min_value=Decimal("0"), decimal_places=3, initial=0, label="Rejected (kg)")
+    location = forms.ModelChoiceField(m.Location.objects.exclude(kind="quarantine"), label="Production / stock location")
+
+
+class ConsumptionLineForm(forms.Form):
+    lot = forms.ModelChoiceField(m.Lot.objects.filter(qc_status="released", origin="receipt"), required=False, label="Source lot (released)")
+    qty_kg = forms.DecimalField(min_value=Decimal("0.001"), decimal_places=3, required=False, label="Kg to use")
+
+
+class SalesOrderForm(forms.Form):
+    customer = forms.ModelChoiceField(m.Party.objects.filter(kind="customer", active=True))
+    customer_po = forms.CharField(max_length=40, required=False)
+    item = forms.ModelChoiceField(m.Item.objects.filter(item_type="finished"))
+    qty_kg = forms.DecimalField(min_value=Decimal("0.001"), decimal_places=3)
+    rate_per_kg = forms.DecimalField(min_value=Decimal("0"), decimal_places=2)
+
+
+class DispatchForm(forms.Form):
+    so = forms.ModelChoiceField(m.SalesOrder.objects.filter(status__in=["open", "partial"]), label="Sales order")
+    vehicle_reg = forms.CharField(max_length=20, label="Vehicle no.")
+    driver = forms.CharField(max_length=80, required=False)
+    tare_kg = forms.DecimalField(min_value=Decimal("0"), decimal_places=3, label="Vehicle tare (kg)")
+    gross_kg = forms.DecimalField(min_value=Decimal("0.001"), decimal_places=3, label="Loaded gross (kg)")
+    location = forms.ModelChoiceField(m.Location.objects.filter(kind__in=["fg", "warehouse"]), label="Dispatch from")
+
+
+class DispatchLineForm(forms.Form):
+    lot = forms.ModelChoiceField(m.Lot.objects.filter(qc_status="released", origin="production"), required=False, label="Finished lot (released)")
+    bags = forms.IntegerField(min_value=1, required=False)
+
+
+class RecallForm(forms.Form):
+    batch = forms.ModelChoiceField(m.ProductionBatch.objects.exclude(output_lot=None))
+    reason = forms.CharField(widget=forms.Textarea(attrs={"rows": 2}))
