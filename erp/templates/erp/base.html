@@ -59,8 +59,29 @@ a.wa-link:hover{background:#d3f3df;text-decoration:none}
 td.empty .ic{color:#c9c7c0;margin-bottom:6px}
 @media print{.top,.actions{display:none!important}}
 @media print{nav,form,button,.btn,.msg{display:none!important}body{display:block;background:#fff}main{padding:0}.card{border:0;box-shadow:none}}
-@media(max-width:800px){body{display:block}nav{width:auto;height:auto;position:static}main{padding:18px 14px}.tiles{grid-template-columns:1fr 1fr}}
+.burger{display:none;background:#fff;color:#222;border:1px solid #d8d6d0;box-shadow:none;padding:7px 9px}
+.backdrop{display:none}
+@media(max-width:900px){
+ nav{position:fixed;left:0;top:0;bottom:0;width:260px;z-index:30;transform:translateX(-105%);transition:transform .25s ease}
+ body.navopen nav{transform:none;box-shadow:6px 0 30px rgba(0,0,0,.35)}
+ body.navopen .backdrop{display:block;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:20}
+ .burger{display:inline-flex}
+ .top{padding:8px 14px;gap:8px}.today span,.chip span:not(.av){display:none}.today{font-size:12px}
+ .top button.ghost{padding:7px 9px}.top button.ghost .lbl{display:none}
+ main{padding:16px 14px 32px}
+ h2{font-size:21px}h2 .hico{width:36px;height:36px;padding:7px;margin-right:8px}
+ .card{padding:14px;border-radius:12px}.tcard{padding:0}.thead{padding:12px 14px}
+ th,td{padding:9px 12px}
+ .fgrid{grid-template-columns:1fr}
+ .tiles{grid-template-columns:1fr 1fr}.tile b{font-size:19px}
+ .actions .btn,.actions button{flex:1 1 auto;justify-content:center}
+ button,.btn{padding:10px 16px}
+ input,select,textarea{font-size:16px}
+}
+@media(max-width:560px){.tiles{grid-template-columns:1fr}.kpis{grid-template-columns:1fr 1fr!important}.kpi b{font-size:18px!important}.thead .count{display:none}}
+
 </style></head><body>
+<div class="backdrop" onclick="document.body.classList.remove('navopen')"></div>
 <nav><h1><img alt="" src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='16' fill='%23111'/%3E%3Cpath d='M8 9h16v5h-5.5v10h-5V14H8z' fill='%23c8102e'/%3E%3C/svg%3E" width="28" height="28"> <b>Taheri <span>ERP</span></b></h1>
 {% if user.is_authenticated %}
 <a href="{% url 'dashboard' %}">{% icon "dashboard" 17 %}<span>Dashboard</span></a>
@@ -74,10 +95,10 @@ td.empty .ic{color:#c9c7c0;margin-bottom:6px}
 {% if user.is_staff %}<a href="{% url 'admin:index' %}">{% icon "gear" 17 %}<span>Admin / masters</span></a>{% endif %}
 {% if user.is_superuser %}<a href="{% url 'demo_data' %}">{% icon "db" 17 %}<span>Load demo data</span></a>{% endif %}
 {% endif %}</nav>
-<script>document.querySelectorAll("nav a").forEach(a=>{const p=a.getAttribute("href");if(p===location.pathname||(p!=="/"&&location.pathname.startsWith(p)))a.classList.add("on")})</script>
-<div class="wrap"><header class="top"><span class="today">{% icon "calendar" 16 %} {% now "l, j F Y" %}</span><span class="grow"></span>
+<script>document.querySelectorAll("nav a").forEach(a=>{a.addEventListener("click",()=>document.body.classList.remove("navopen"));const p=a.getAttribute("href");if(p===location.pathname||(p!=="/"&&location.pathname.startsWith(p)))a.classList.add("on")})</script>
+<div class="wrap"><header class="top"><button type="button" class="burger" aria-label="Menu" onclick="document.body.classList.toggle('navopen')">{% icon "list" 20 %}</button><span class="today">{% icon "calendar" 16 %} {% now "l, j F Y" %}</span><span class="grow"></span>
 {% if user.is_authenticated %}<span class="chip"><i class="av">{{ user.username|slice:":1"|upper }}</i><span>{{ user.username }}</span></span>
-<form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="ghost" title="Sign out">{% icon "logout" 16 %} Sign out</button></form>{% endif %}</header>
+<form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="ghost" title="Sign out">{% icon "logout" 16 %} <span class="lbl">Sign out</span></button></form>{% endif %}</header>
 <main>
 {% for m in messages %}<div class="msg {{ m.tags }}">{{ m }}</div>{% endfor %}
 {% block content %}{% endblock %}
