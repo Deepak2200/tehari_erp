@@ -1009,3 +1009,17 @@ class SeedHistoryTests(TestCase):
             self.assertEqual(self.client.post("/demo-data/step/", {"tail": t}).status_code, 200)
         self.assertTrue(m.Quotation.objects.exists() and m.PurchaseBill.objects.exists() and m.MaintenanceOrder.objects.exists())
         self.assertContains(self.client.get("/demo-data/"), "complete")
+
+    def test_icons_and_whatsapp_links_render(self):
+        call_command("seed_demo", verbosity=0)
+        call_command("seed_history", verbosity=0)
+        self.client.force_login(User.objects.create_superuser("boss3", password="x-Pass-12345"))
+        for url in ("/dispatches/", "/credit/", "/quotations/", "/purchase/", "/"):
+            r = self.client.get(url)
+            self.assertContains(r, "https://wa.me/?text=", msg_prefix=url)
+            self.assertContains(r, "<svg", msg_prefix=url)
+        inv = m.Dispatch.objects.first()
+        r = self.client.get(f"/dispatches/{inv.pk}/invoice/")
+        self.assertContains(r, "Send on WhatsApp")
+        self.assertContains(r, "Print invoice")
+        self.assertNotContains(r, "0 records")

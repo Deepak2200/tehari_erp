@@ -1,6 +1,6 @@
-{% extends "erp/base.html" %}{% block title %}{{ title }}{% endblock %}
+{% extends "erp/base.html" %}{% load erp_icons %}{% block title %}{{ title }}{% endblock %}
 {% block content %}
-<h2>{{ title }}</h2>{% if sub %}<p class="sub">{{ sub }}</p>{% endif %}
+<h2>{% page_icon %}<span>{{ title }}</span></h2>{% if sub %}<p class="sub">{{ sub }}</p>{% endif %}
 {% if forms %}<div class="card fcard"><form method="post" class="fgrid">{% csrf_token %}
 {% for item in forms %}{% if item.management_form %}{{ item.management_form }}{% for fm in item %}<div class="frow">{{ fm.as_p }}</div>{% endfor %}{% else %}{{ item.as_p }}{% endif %}{% endfor %}
 <div class="factions"><button type="submit">{{ submit|default:"Save" }}</button></div></form></div>{% endif %}

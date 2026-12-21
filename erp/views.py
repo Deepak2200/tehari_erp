@@ -22,12 +22,18 @@ from . import services as svc
 from .permissions import role_required
 
 
+def wa_link(text):
+    """WhatsApp click-to-chat link carrying a prepared message; the user picks the contact."""
+    from urllib.parse import quote
+    return f"https://wa.me/?text={quote(text)}"
+
+
 def _prep(sections):
     """Turn (text, url) tuple cells into dicts so the template can tell links from plain strings."""
     out = []
     for s in sections:
         s = dict(s)
-        s["rows"] = [[{"text": c[0], "url": c[1]} if isinstance(c, tuple) else {"text": c, "url": ""} for c in row] for row in s.get("rows", [])]
+        s["rows"] = [[{"text": c[0], "url": c[1], "icon": c[2] if len(c) > 2 else ""} if isinstance(c, tuple) else {"text": c, "url": "", "icon": ""} for c in row] for row in s.get("rows", [])]
         out.append(s)
     return out
 
@@ -67,7 +73,9 @@ def dashboard(request):
     ]
     alerts = [[(l.lot_no, f"/lots/{l.pk}/"), l.item.name, str(l.supplier or ""), "Pending QC"]
               for l in m.Lot.objects.filter(qc_status="quarantine").select_related("item", "supplier")[:10]]
-    return render(request, "erp/dashboard.html", {"tiles": tiles, "alerts": alerts, **_dashboard_charts()})
+    ctx = _dashboard_charts()
+    summary = "Taheri ERP summary\n" + "\n".join(f"{a}: {b}" for a, b in ctx["kpis"])
+    return render(request, "erp/dashboard.html", {"tiles": tiles, "alerts": alerts, "wa_summary": wa_link(summary), **ctx})
 
 
 def _dashboard_charts():
@@ -315,9 +323,10 @@ def dispatch_new(request):
 
 @login_required
 def dispatches(request):
-    rows = [[d.doc_no, (d.invoice_no, f"/dispatches/{d.pk}/invoice/"), str(d.so.customer), ", ".join(f"{l.lot.lot_no} x{l.bags}" for l in d.lines.all()), d.weighment.net_kg if d.weighment else "", f"{d.amount:,.2f}"]
-            for d in m.Dispatch.objects.select_related("so__customer", "weighment").prefetch_related("lines__lot").order_by("-id")[:50]]
-    return page(request, "Dispatches", sections=[{"title": "", "headers": ["Dispatch", "Invoice", "Customer", "Lots", "Net kg", "Invoice total"], "rows": rows}])
+    rows = [[d.doc_no, (d.invoice_no, f"/dispatches/{d.pk}/invoice/"), str(d.so.customer), ", ".join(f"{l.lot.lot_no} x{l.bags}" for l in d.lines.all()), d.weighment.net_kg if d.weighment else "", f"{d.amount:,.2f}",
+             ("Send", wa_link(f"Taheri Enterprises\nInvoice {d.invoice_no} dated {d.created:%d %b %Y}\nOrder {d.so.doc_no}, challan {d.doc_no}\nAmount: Rs {d.amount:,.2f}\nVehicle: {d.weighment.gate_pass.vehicle.reg_no if d.weighment else '-'}\nThank you for your business."), "wa")]
+            for d in m.Dispatch.objects.select_related("so__customer", "weighment__gate_pass__vehicle").prefetch_related("lines__lot").order_by("-id")[:50]]
+    return page(request, "Dispatches", sections=[{"title": "", "headers": ["Dispatch", "Invoice", "Customer", "Lots", "Net kg", "Invoice total", "WhatsApp"], "rows": rows}])
 
 
 # ---------------------------------------------------------------- traceability
@@ -436,10 +445,11 @@ def credit(request):
         out = svc.customer_outstanding(c)
         lim = c.credit_limit
         rows.append([c.name, f"{lim:,.0f}" if lim is not None else "no limit", f"{out:,.2f}", f"{svc.open_order_value(c):,.2f}",
-                     "OVER LIMIT" if lim is not None and out + svc.open_order_value(c) > lim else ""])
+                     "OVER LIMIT" if lim is not None and out + svc.open_order_value(c) > lim else "",
+                     (("Remind", wa_link(f"Dear {c.name}, greetings from Taheri Enterprises. Our records show Rs {out:,.2f} outstanding against your account. Kindly arrange payment at the earliest. Thank you."), "wa") if out > 0 else "")])
     return page(request, "Credit control", sub="Outstanding = dispatch invoices minus receipts. Orders that would breach a customer's credit limit are held.",
                 sections=[{"title": "Orders on credit hold", "headers": ["Order", "Customer", "Reason", ""], "rows": held},
-                          {"title": "Customer exposure", "headers": ["Customer", "Credit limit", "Outstanding", "Open order value", "Flag"], "rows": rows}])
+                          {"title": "Customer exposure", "headers": ["Customer", "Credit limit", "Outstanding", "Open order value", "Flag", "WhatsApp"], "rows": rows}])
 
 
 @role_required("Finance")
@@ -597,10 +607,11 @@ def purchase(request):
     for po in m.PurchaseOrder.objects.select_related("supplier").prefetch_related("lines__item").order_by("-id")[:40]:
         ln = po.lines.first()
         rows.append([(po.doc_no, f"/purchase/{po.pk}/"), str(po.supplier), ln.item.name if ln else "", f"{ln.qty_kg:,.0f}" if ln else "", f"{ln.rate}" if ln else "",
-                     f"{ln.received_kg:,.0f}" if ln else "", po.status])
+                     f"{ln.received_kg:,.0f}" if ln else "", po.status,
+                     ("Send", wa_link(f"Taheri Enterprises purchase order {po.doc_no}\n{ln.item.name}: {ln.qty_kg:,.0f} kg at Rs {ln.rate}/kg\nPlease confirm supply schedule."), "wa") if ln else ""])
     return page(request, "Purchase orders", sub="A PO must be approved by someone other than its creator before material can be received against it.",
                 forms=[form], submit="Create purchase order",
-                sections=[{"title": "Orders", "headers": ["PO", "Supplier", "Material", "Ordered kg", "Rate", "Received kg", "Status"], "rows": rows}])
+                sections=[{"title": "Orders", "headers": ["PO", "Supplier", "Material", "Ordered kg", "Rate", "Received kg", "Status", "WhatsApp"], "rows": rows}])
 
 
 @role_required("Purchase", "Finance")
@@ -832,7 +843,8 @@ def invoice(request, pk):
         lines.append([l.lot.item.name, l.lot.item.hsn, l.lot.lot_no, l.bags, f"{l.qty_kg:,.3f}", f"{rate}", f"{l.qty_kg * rate:,.2f}", f"{l.lot.item.gst_rate_pct}%"])
     tax = [["Taxable value", f"{dc.taxable_value:,.2f}"], ["CGST", f"{dc.cgst:,.2f}"], ["SGST", f"{dc.sgst:,.2f}"], ["IGST", f"{dc.igst:,.2f}"], ["Invoice total", f"{dc.amount:,.2f}"]]
     return page(request, f"Tax invoice {dc.invoice_no}", sub="Use the browser's print function; menus are hidden when printing.",
-                sections=[{"title": "", "headers": ["", ""], "rows": head},
+                sections=[{"title": "", "actions": [("print", "Print invoice", ""), ("wa", "Send on WhatsApp", wa_link(f"Taheri Enterprises\nTax invoice {dc.invoice_no} dated {dc.created:%d %b %Y}\nAmount: Rs {dc.amount:,.2f}\nOrder {dc.so.doc_no}"))]},
+                          {"title": "", "headers": ["", ""], "rows": head},
                           {"title": "Items", "headers": ["Item", "HSN", "Lot", "Bags", "Qty kg", "Rate/kg", "Taxable", "GST"], "rows": lines},
                           {"title": "Tax summary", "headers": ["", "Amount"], "rows": tax}])
 
@@ -905,11 +917,12 @@ def quotations(request):
             return redirect("quotation_detail", pk=q.pk)
         except ValidationError as e:
             _err(request, e)
-    rows = [[(q.doc_no, f"/quotations/{q.pk}/"), str(q.customer), q.item.name, f"{q.qty_kg:,.0f}", f"{q.rate_per_kg}", str(q.valid_until), q.get_status_display()]
+    rows = [[(q.doc_no, f"/quotations/{q.pk}/"), str(q.customer), q.item.name, f"{q.qty_kg:,.0f}", f"{q.rate_per_kg}", str(q.valid_until), q.get_status_display(),
+             ("Send", wa_link(f"Taheri Enterprises quotation {q.doc_no}\n{q.item.name}: {q.qty_kg:,.0f} kg at Rs {q.rate_per_kg}/kg\nValid until {q.valid_until:%d %b %Y}"), "wa")]
             for q in m.Quotation.objects.select_related("customer", "item").order_by("-id")[:40]]
     return page(request, "Quotations", sub="A quote more than the allowed discount below list price needs approval from someone other than its creator.",
                 forms=[form], submit="Create quotation",
-                sections=[{"title": "Quotations", "headers": ["Quote", "Customer", "Item", "Kg", "Rate/kg", "Valid until", "Status"], "rows": rows}])
+                sections=[{"title": "Quotations", "headers": ["Quote", "Customer", "Item", "Kg", "Rate/kg", "Valid until", "Status", "WhatsApp"], "rows": rows}])
 
 
 @role_required("Sales")

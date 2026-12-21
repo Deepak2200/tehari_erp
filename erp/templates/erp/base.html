@@ -1,4 +1,4 @@
-{% load static %}<!DOCTYPE html>
+{% load static erp_icons %}<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{% block title %}Taheri ERP{% endblock %}</title>
 <style>
@@ -11,7 +11,7 @@ nav a{display:block;padding:7px 12px;margin:1px 0;color:#c9c9c9;text-decoration:
 nav a:hover{background:#262626;color:#fff}
 nav a.on{background:linear-gradient(90deg,var(--red),var(--red2));color:#fff;font-weight:600}
 nav small{display:block;margin:16px 12px 4px;color:#7d7d7d;text-transform:uppercase;font-size:10.5px;letter-spacing:1.2px}
-main{flex:1;padding:26px 32px 40px;max-width:1280px;min-width:0}
+main{flex:1;padding:26px 32px 40px;max-width:1280px;width:100%}
 h2{margin:0 0 2px;font-size:25px;letter-spacing:-.3px}h2::after{content:"";display:block;width:44px;height:4px;border-radius:3px;background:var(--red);margin-top:6px}
 p.sub{margin:10px 0 18px;color:var(--mut)}
 .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 20px;margin-bottom:18px;overflow-x:auto;box-shadow:0 1px 2px rgba(0,0,0,.04),0 6px 18px rgba(20,20,20,.04)}
@@ -39,27 +39,46 @@ td.empty{color:#999;text-align:center;padding:30px}
 .tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:18px}.tile{margin:0;border-left:4px solid var(--red)}.tile b{display:block;font-size:24px}.tile span{color:var(--mut);font-size:12px}
 .msg{padding:11px 14px;border-radius:10px;margin-bottom:12px;font-weight:500}.msg.success{background:#dff3e8;color:#17744a}.msg.error{background:#fde0e4;color:#b10f29}.msg.warning{background:#fff1d6;color:#a96300}
 .errorlist{color:#b10f29;margin:0 0 4px;padding-left:16px}a{color:var(--red);text-decoration:none}a:hover{text-decoration:underline}
-nav form button{box-shadow:none}
+
+.wrap{flex:1;min-width:0;display:flex;flex-direction:column}
+.top{display:flex;align-items:center;gap:12px;padding:10px 32px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.top .grow{flex:1}.today{color:var(--mut);display:flex;align-items:center;gap:7px;font-size:13px}
+.chip{display:flex;align-items:center;gap:8px;font-weight:600;font-size:13px}.av{width:30px;height:30px;border-radius:50%;background:linear-gradient(135deg,var(--red),var(--red2));color:#fff;display:grid;place-items:center;font-style:normal}
+.top form{margin:0}button.ghost{background:#fff;color:#333;border:1px solid #d8d6d0;box-shadow:none;display:inline-flex;align-items:center;gap:6px;padding:7px 12px}
+button.ghost:hover{background:#f6f5f2;box-shadow:none}
+.ic{flex:none;vertical-align:-3px}
+nav a{display:flex;align-items:center;gap:10px}nav a .ic{opacity:.8}nav a.on .ic,nav a:hover .ic{opacity:1}
+nav h1 img{vertical-align:middle;margin-right:4px}
+h2 .hico{display:inline-block;vertical-align:middle;margin-right:12px;color:var(--red);background:#fde6ea;padding:8px;width:42px;height:42px;border-radius:12px}
+h2 span{vertical-align:middle}
+.actions{display:flex;gap:10px;margin:0 0 16px;flex-wrap:wrap}
+.btn.wa-btn,a.wa-btn{background:#25d366;color:#fff;box-shadow:0 3px 8px rgba(37,211,102,.35);display:inline-flex;align-items:center;gap:7px;text-decoration:none}
+.btn.wa-btn:hover{box-shadow:0 6px 14px rgba(37,211,102,.45);text-decoration:none}
+a.wa-link{display:inline-flex;align-items:center;gap:6px;color:#128c4a;background:#e7f9ee;padding:3px 10px;border-radius:99px;font-weight:600;font-size:12px;text-decoration:none}
+a.wa-link:hover{background:#d3f3df;text-decoration:none}
+td.empty .ic{color:#c9c7c0;margin-bottom:6px}
+@media print{.top,.actions{display:none!important}}
 @media print{nav,form,button,.btn,.msg{display:none!important}body{display:block;background:#fff}main{padding:0}.card{border:0;box-shadow:none}}
 @media(max-width:800px){body{display:block}nav{width:auto;height:auto;position:static}main{padding:18px 14px}.tiles{grid-template-columns:1fr 1fr}}
 </style></head><body>
-<nav><h1>Taheri <span>ERP</span></h1>
+<nav><h1><img alt="" src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='16' fill='%23111'/%3E%3Cpath d='M8 9h16v5h-5.5v10h-5V14H8z' fill='%23c8102e'/%3E%3C/svg%3E" width="28" height="28"> <b>Taheri <span>ERP</span></b></h1>
 {% if user.is_authenticated %}
-<a href="{% url 'dashboard' %}">Dashboard</a>
-<small>Purchasing</small><a href="{% url 'purchase' %}">Purchase orders</a><a href="{% url 'claims' %}">Supplier claims</a><a href="{% url 'bills' %}">Bill verification</a><a href="{% url 'supplier_returns' %}">Rejected material</a>
-<small>Inbound</small><a href="{% url 'receive' %}">Gate and weighbridge</a><a href="{% url 'lots' %}">Lots</a><a href="{% url 'qc_queue' %}">QC queue</a>
-<small>Production</small><a href="{% url 'production' %}">Orders</a><a href="{% url 'batch_new' %}">New batch</a><a href="{% url 'batches' %}">Batches</a>
-<small>Sales</small><a href="{% url 'quotations' %}">Quotations</a><a href="{% url 'sales' %}">Sales orders</a><a href="{% url 'dispatch_new' %}">Dispatch</a><a href="{% url 'dispatches' %}">Dispatch history</a><a href="{% url 'returns' %}">Customer returns</a>
-<small>Plant</small><a href="{% url 'maintenance' %}">Maintenance</a>
-<small>Finance</small><a href="{% url 'credit' %}">Credit control</a><a href="{% url 'receipts' %}">Receipts</a><a href="{% url 'costing' %}">Batch costing</a><a href="{% url 'expenses' %}">Expenses</a>
-<small>Control</small><a href="{% url 'stock' %}">Stock</a><a href="{% url 'counts' %}">Stock counts</a><a href="{% url 'trace' %}">Traceability</a><a href="{% url 'recall' %}">Recall</a><a href="{% url 'tally' %}">Tally sync</a><a href="{% url 'reports' %}">Reports</a><a href="{% url 'audit' %}">Audit trail</a>
-{% if user.is_staff %}<a href="{% url 'admin:index' %}">Admin / masters</a>{% endif %}
-{% if user.is_superuser %}<a href="{% url 'demo_data' %}">Load demo data</a>{% endif %}
-<small>{{ user.username }}</small>
-<form method="post" action="{% url 'logout' %}" style="padding:0 16px">{% csrf_token %}<button style="background:#333;padding:5px 10px">Sign out</button></form>
+<a href="{% url 'dashboard' %}">{% icon "dashboard" 17 %}<span>Dashboard</span></a>
+<small>Purchasing</small><a href="{% url 'purchase' %}">{% icon "cart" 17 %}<span>Purchase orders</span></a><a href="{% url 'claims' %}">{% icon "alert" 17 %}<span>Supplier claims</span></a><a href="{% url 'bills' %}">{% icon "receipt" 17 %}<span>Bill verification</span></a><a href="{% url 'supplier_returns' %}">{% icon "undo" 17 %}<span>Rejected material</span></a>
+<small>Inbound</small><a href="{% url 'receive' %}">{% icon "truck" 17 %}<span>Gate and weighbridge</span></a><a href="{% url 'lots' %}">{% icon "box" 17 %}<span>Lots</span></a><a href="{% url 'qc_queue' %}">{% icon "flask" 17 %}<span>QC queue</span></a>
+<small>Production</small><a href="{% url 'production' %}">{% icon "factory" 17 %}<span>Orders</span></a><a href="{% url 'batch_new' %}">{% icon "plus" 17 %}<span>New batch</span></a><a href="{% url 'batches' %}">{% icon "layers" 17 %}<span>Batches</span></a>
+<small>Sales</small><a href="{% url 'quotations' %}">{% icon "tag" 17 %}<span>Quotations</span></a><a href="{% url 'sales' %}">{% icon "file" 17 %}<span>Sales orders</span></a><a href="{% url 'dispatch_new' %}">{% icon "send" 17 %}<span>Dispatch</span></a><a href="{% url 'dispatches' %}">{% icon "clock" 17 %}<span>Dispatch history</span></a><a href="{% url 'returns' %}">{% icon "undo" 17 %}<span>Customer returns</span></a>
+<small>Plant</small><a href="{% url 'maintenance' %}">{% icon "wrench" 17 %}<span>Maintenance</span></a>
+<small>Finance</small><a href="{% url 'credit' %}">{% icon "shield" 17 %}<span>Credit control</span></a><a href="{% url 'receipts' %}">{% icon "wallet" 17 %}<span>Receipts</span></a><a href="{% url 'costing' %}">{% icon "calc" 17 %}<span>Batch costing</span></a><a href="{% url 'expenses' %}">{% icon "coins" 17 %}<span>Expenses</span></a>
+<small>Control</small><a href="{% url 'stock' %}">{% icon "box" 17 %}<span>Stock</span></a><a href="{% url 'counts' %}">{% icon "check" 17 %}<span>Stock counts</span></a><a href="{% url 'trace' %}">{% icon "search" 17 %}<span>Traceability</span></a><a href="{% url 'recall' %}">{% icon "siren" 17 %}<span>Recall</span></a><a href="{% url 'tally' %}">{% icon "refresh" 17 %}<span>Tally sync</span></a><a href="{% url 'reports' %}">{% icon "chart" 17 %}<span>Reports</span></a><a href="{% url 'audit' %}">{% icon "list" 17 %}<span>Audit trail</span></a>
+{% if user.is_staff %}<a href="{% url 'admin:index' %}">{% icon "gear" 17 %}<span>Admin / masters</span></a>{% endif %}
+{% if user.is_superuser %}<a href="{% url 'demo_data' %}">{% icon "db" 17 %}<span>Load demo data</span></a>{% endif %}
 {% endif %}</nav>
 <script>document.querySelectorAll("nav a").forEach(a=>{const p=a.getAttribute("href");if(p===location.pathname||(p!=="/"&&location.pathname.startsWith(p)))a.classList.add("on")})</script>
+<div class="wrap"><header class="top"><span class="today">{% icon "calendar" 16 %} {% now "l, j F Y" %}</span><span class="grow"></span>
+{% if user.is_authenticated %}<span class="chip"><i class="av">{{ user.username|slice:":1"|upper }}</i><span>{{ user.username }}</span></span>
+<form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="ghost" title="Sign out">{% icon "logout" 16 %} Sign out</button></form>{% endif %}</header>
 <main>
 {% for m in messages %}<div class="msg {{ m.tags }}">{{ m }}</div>{% endfor %}
 {% block content %}{% endblock %}
-</main></body></html>
+</main></div></body></html>

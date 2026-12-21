@@ -1,8 +1,9 @@
-{% load erp_ui %}{% for s in sections %}
+{% load erp_ui erp_icons %}{% for s in sections %}
+{% if s.actions %}<div class="actions">{% for kind, label, url in s.actions %}{% if kind == "print" %}<button type="button" onclick="window.print()" class="ghost">{% icon "print" 16 %} {{ label }}</button>{% else %}<a class="btn wa-btn" target="_blank" rel="noopener" href="{{ url }}">{% icon "wa" 16 %} {{ label }}</a>{% endif %}{% endfor %}</div>{% endif %}
 {% if s.link %}<p><a class="btn" href="{{ s.link.0 }}">{{ s.link.1 }}</a></p>{% endif %}
-{% if s.headers %}<div class="card tcard"><div class="thead">{% if s.title %}<b>{{ s.title }}</b>{% endif %}<span class="count">{{ s.rows|length }} record{{ s.rows|length|pluralize }}</span></div>
-<table><tr>{% for h in s.headers %}<th>{{ h }}</th>{% endfor %}</tr>
-{% for row in s.rows %}<tr>{% for c in row %}<td>{% if c.url %}<a href="{{ c.url }}">{{ c.text }}</a>{% else %}{{ c.text|badge }}{% endif %}</td>{% endfor %}</tr>
-{% empty %}<tr><td colspan="{{ s.headers|length }}" class="empty">Nothing to show yet.</td></tr>{% endfor %}
+{% if s.headers %}<div class="card tcard">{% if s.title %}<div class="thead"><b>{{ s.title }}</b><span class="count">{{ s.rows|length }} record{{ s.rows|length|pluralize }}</span></div>{% endif %}
+<table>{% if s.headers.0 or s.headers.1 %}<tr>{% for h in s.headers %}<th>{{ h }}</th>{% endfor %}</tr>{% endif %}
+{% for row in s.rows %}<tr>{% for c in row %}<td>{% if c.icon == "wa" %}<a class="wa-link" target="_blank" rel="noopener" href="{{ c.url }}" title="Send on WhatsApp">{% icon "wa" 15 %} {{ c.text }}</a>{% elif c.url %}<a href="{{ c.url }}">{{ c.text }}</a>{% else %}{{ c.text|badge }}{% endif %}</td>{% endfor %}</tr>
+{% empty %}<tr><td colspan="{{ s.headers|length }}" class="empty">{% icon "box" 28 %}<br>Nothing to show yet.</td></tr>{% endfor %}
 </table></div>{% endif %}
 {% endfor %}

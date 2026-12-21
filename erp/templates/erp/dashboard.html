@@ -1,11 +1,11 @@
-{% extends "erp/base.html" %}{% block title %}Dashboard{% endblock %}
+{% extends "erp/base.html" %}{% load erp_icons %}{% block title %}Dashboard{% endblock %}
 {% block content %}
 <style>
 .kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:16px}
 .kpi{background:linear-gradient(135deg,#c8102e,#8f0a20);color:#fff;border-radius:10px;padding:14px 16px}
 .kpi:nth-child(2){background:linear-gradient(135deg,#1f6f50,#14503a)}.kpi:nth-child(3){background:linear-gradient(135deg,#2f5d8a,#1f4166)}
 .kpi:nth-child(4){background:linear-gradient(135deg,#e0a100,#b07d00)}.kpi:nth-child(5){background:linear-gradient(135deg,#444,#222)}
-.kpi b{display:block;font-size:22px}.kpi span{font-size:12px;opacity:.85}
+.kpi{position:relative;overflow:hidden}.kpi em{position:absolute;right:12px;top:12px;opacity:.3;font-style:normal}.kpi em .ic{width:34px;height:34px}.kpi b{display:block;font-size:22px}.kpi span{font-size:12px;opacity:.85}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .grid2 .card{margin-bottom:0}.grid2+.grid2{margin-top:16px}.grid2{margin-bottom:16px}
 .card h3{margin:0 0 2px;font-size:14px}.card .hint{color:var(--mut);font-size:12px;margin:0 0 8px}
@@ -17,9 +17,10 @@
 .chart circle{transition:r .15s}.chart circle:hover{r:6}
 @media(max-width:1000px){.kpis{grid-template-columns:1fr 1fr}.grid2{grid-template-columns:1fr}}
 </style>
-<h2>Dashboard</h2><p class="sub">Live figures from the stock ledger and workflow queues. Hover over any point or bar for the exact value.</p>
+<h2>{% icon "dashboard" 26 "hico" %}<span>Dashboard</span></h2><p class="sub">Live figures from the stock ledger and workflow queues. Hover over any point or bar for the exact value.</p>
 
-<div class="kpis">{% for label, val in kpis %}<div class="kpi"><b>{{ val }}</b><span>{{ label }}</span></div>{% endfor %}</div>
+<div class="actions"><a class="btn wa-btn" target="_blank" rel="noopener" href="{{ wa_summary }}">{% icon "wa" 16 %} Share summary on WhatsApp</a><button type="button" class="ghost" onclick="window.print()">{% icon "print" 16 %} Print</button></div>
+<div class="kpis">{% for label, val in kpis %}<div class="kpi"><em>{% if forloop.counter == 1 %}{% icon "trend" 22 %}{% elif forloop.counter == 2 %}{% icon "wallet" 22 %}{% elif forloop.counter == 3 %}{% icon "truck" 22 %}{% elif forloop.counter == 4 %}{% icon "flask" 22 %}{% else %}{% icon "scale" 22 %}{% endif %}</em><b>{{ val }}</b><span>{{ label }}</span></div>{% endfor %}</div>
 
 <div class="grid2">
   <div class="card"><h3>Production and dispatch, last 30 days</h3><p class="hint">Kilograms per day</p>
